@@ -1,10 +1,10 @@
 {
   "name": "w-zip",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "main": "dist/w-zip.umd.js",
   "dependencies": {
     "@zip.js/zip.js": "^2.25.0",
-    "wsemi": "^1.9.89"
+    "wsemi": "^1.9.90"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.33"
