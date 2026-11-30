@@ -86,9 +86,9 @@ function buildSrcTree(dir) {
 }
 
 
-//zipEntries, 以zip.js直接讀取壓縮檔之項目(獨立於w-zip之listEntries), 用以檢查加密方式與壓縮方法
-async function zipEntries(fp) {
-    let zr = new ZipReader(new Uint8ArrayReader(fs.readFileSync(fp)))
+//zipEntries, 以zip.js直接讀取壓縮檔之項目(獨立於w-zip之listEntries), 用以檢查加密方式與壓縮方法; opt為ZipReader選項(如以filenameValidation:'tolerant'讀出不安全之項目名供斷言)
+async function zipEntries(fp, opt = {}) {
+    let zr = new ZipReader(new Uint8ArrayReader(fs.readFileSync(fp)), opt)
     let es = await zr.getEntries()
     await zr.close()
     return es

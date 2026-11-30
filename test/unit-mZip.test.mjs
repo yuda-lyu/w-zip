@@ -1,8 +1,10 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
+import { execFileSync } from 'child_process'
+import { fileURLToPath } from 'url'
 import wz from '../src/WZip.mjs'
-import { has7z, run7z, makeZip, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, findFalseAcceptPassword, getRejection, errMsg, treeOf, sha, assertSameTree } from './tools/helpers.mjs'
+import { has7z, run7z, makeZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, findFalseAcceptPassword, getRejection, errMsg, treeOf, sha, assertSameTree } from './tools/helpers.mjs'
 
 
 describe('mZip', function() {
@@ -149,6 +151,36 @@ describe('mZip', function() {
             assert.strict.deepEqual((await wz.mZip.listEntries(fpInner)).map((v) => v.filename), ['box/', 'box/a.txt'])
         })
 
+        //listSorted, 壓縮檔內項目名(排序後)
+        let listSorted = async (fp) => (await wz.mZip.listEntries(fp)).map((v) => v.filename).sort()
+
+        //規格: JSDoc「目標位於來源資料夾內時不含目標本身」; 是否為目標本身依平台判定(Windows不分大小寫, posix區分), 名稱僅以目標名稱起首之他檔不排除
+        it('TG09 目標與既有目標之檔名大小寫不同時依平台判定是否為目標本身', async function() {
+            let fdBox = `${fdTmp}/tg09/box`
+            fs.mkdirSync(fdBox, { recursive: true })
+            fs.writeFileSync(`${fdBox}/a.txt`, 'aaa')
+            fs.writeFileSync(`${fdBox}/OLD.zip.txt`, 'keep')
+            await wz.mZip.zipFolder(fdBox, `${fdBox}/Old.zip`)
+            await wz.mZip.zipFolder(fdBox, `${fdBox}/OLD.zip`) //Windows下與Old.zip為同一檔
+            let exp = process.platform === 'win32' ? ['box/', 'box/OLD.zip.txt', 'box/a.txt'] : ['box/', 'box/OLD.zip.txt', 'box/Old.zip', 'box/a.txt']
+            assert.strict.deepEqual(await listSorted(`${fdBox}/OLD.zip`), exp)
+        })
+
+        it('TG10 來源路徑之大小寫與目標不同時仍不含目標本身(Windows)', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let fd = `${fdTmp}/tg10`
+            let fdBox = `${fd}/box`
+            fs.mkdirSync(fdBox, { recursive: true })
+            fs.writeFileSync(`${fdBox}/a.txt`, 'aaa')
+            await wz.mZip.zipFolder(fdBox, `${fdBox}/old.zip`)
+            for (let src of [`${fd}/BOX`, fdBox.toUpperCase()]) {
+                await wz.mZip.zipFolder(src, `${fdBox}/old.zip`) //既有目標位於來源內, 壓縮檔內根目錄名沿用來源之寫法
+                assert.strict.deepEqual(await listSorted(`${fdBox}/old.zip`), ['BOX/', 'BOX/a.txt'], src)
+            }
+        })
+
         //規格: 目標無法建立時reject
         it('TG05 目標無法建立(上層路徑為檔案)時reject', async function() {
             fs.writeFileSync(`${fdTmp}/tg05blocker`, 'x')
@@ -251,6 +283,20 @@ describe('mZip', function() {
         })
 
         //規格: 程式之來源檢查與其訊息
+        //規格: JSDoc「壓縮檔內項目名為來源檔名」, 與來源寫法無關; 'f.txt/.'、'f.txt/x/..'僅Windows接受(posix下來源不存在)
+        it('ZF14 來源以/.或/子層/..結尾仍指向該檔時項目名為檔名(Windows)', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let fd = `${fdTmp}/zf14`
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(`${fd}/f.txt`, 'f')
+            for (let [i, src] of [`${fd}/f.txt/.`, `${fd}/f.txt/z/..`, `${fd}\\f.txt\\.`].entries()) {
+                await wz.mZip.zipFile(src, `${fd}/o${i}.zip`)
+                assert.strict.deepEqual((await zipEntries(`${fd}/o${i}.zip`, { filenameValidation: 'tolerant' })).map((v) => v.filename), ['f.txt'], src)
+            }
+        })
+
         it('ZF07 來源不存在或為資料夾時reject', async function() {
             assert.strict.equal(await getRejection(wz.mZip.zipFile(`${fdTmp}/nope.txt`, `${fdTmp}/zf07.zip`)), 'invalid path of source file')
             assert.strict.equal(await getRejection(wz.mZip.zipFile(fdSrc, `${fdTmp}/zf07.zip`)), 'path of source is not file')
@@ -395,6 +441,56 @@ describe('mZip', function() {
             assertSameTree(fdDeep, `${fdTmp}/zd10Out/zd10Src`)
         })
 
+        //規格: JSDoc「壓縮檔內以來源資料夾名稱為根目錄, 名稱取自解析後來源路徑之末段而與來源寫法無關」, 項目名不得含'..'分段或以'./'起首
+        it('ZD11 來源以.、..、尾端分隔字元、/.、/..結尾等寫法給定時項目名以實際資料夾名起始且無../', async function() {
+            let fd = path.resolve(fdTmp, 'zd11')
+            let src = path.join(fd, 'p', 'src') //來源'..'之上層皆為本案夾具
+            fs.mkdirSync(path.join(src, 'sub'), { recursive: true })
+            fs.writeFileSync(path.join(src, 'f.txt'), 'f')
+            fs.writeFileSync(path.join(src, 'sub', 'g.txt'), 'g')
+            let rel = path.relative(process.cwd(), src).split(path.sep).join('/')
+            let cwd0 = process.cwd()
+            let fdSub = path.join(src, 'sub')
+            let forms = [
+                [cwd0, rel], [cwd0, `${rel}/`], [cwd0, `${rel}/.`], [cwd0, `${rel}/sub/..`], [cwd0, `${src}${path.sep}sub${path.sep}..`],
+                [src, '.'], [src, './'], [src, 'sub/..'], [fdSub, '..'], [fdSub, '../'],
+            ]
+            if (process.platform === 'win32') {
+                forms.push([cwd0, `${rel.replaceAll('/', '\\')}\\`], [src, '.\\'], [fdSub, '..\\'])
+            }
+            for (let [i, [wd, form]] of forms.entries()) {
+                let fp = path.join(fd, `o${i}.zip`)
+                process.chdir(wd)
+                try {
+                    await wz.mZip.zipFolder(form, fp)
+                }
+                finally {
+                    process.chdir(cwd0)
+                }
+                let names = (await zipEntries(fp, { filenameValidation: 'tolerant' })).map((v) => v.filename).sort()
+                assert.ok(names.every((v) => !v.split('/').includes('..') && !v.startsWith('./')), `${form}: ${JSON.stringify(names)}`)
+                assert.strict.deepEqual(names, ['src/', 'src/f.txt', 'src/sub/', 'src/sub/g.txt'], form)
+                await wz.mZip.unzip(fp, path.join(fd, `u${i}`))
+                assertSameTree(src, path.join(fd, `u${i}`, 'src'))
+            }
+        })
+
+        //規格: JSDoc「來源為磁碟或檔案系統根目錄時無根目錄項, 內容位於壓縮檔根層」; 以替身列舉清單, 不掃描整個磁碟
+        it('ZD12 來源為根目錄時不產生/項目, 內容位於壓縮檔根層', async function() {
+            this.timeout(30000)
+            let fd = path.resolve(fdTmp, 'zd12')
+            fs.mkdirSync(path.join(fd, 'd'), { recursive: true })
+            fs.writeFileSync(path.join(fd, 'd', 'f.txt'), 'f')
+            let script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'rootSrcProbe.mjs')
+            let out = execFileSync(process.execPath, [script, fd], { encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+            let r = JSON.parse(out.trim().split('\n').pop())
+            let root = path.parse(fd).root
+            assert.strict.deepEqual(r.listed, [root]) //確以根目錄為來源列舉
+            let rel = path.relative(root, path.join(fd, 'd')).split(path.sep).join('/')
+            assert.strict.deepEqual(r.names, [`${rel}/`, `${rel}/f.txt`])
+            await wz.mZip.listEntries(path.join(fd, 'root.zip')) //無不安全路徑項目, 本套件可讀回
+        })
+
     })
 
     describe('unzip', function() {
@@ -454,6 +550,27 @@ describe('mZip', function() {
             fs.writeFileSync(fp, await makeSlipZip())
             assert.match(errMsg(await getRejection(wz.mZip.unzip(fp, `${fdTmp}/uz06/out`))), /Unsafe filename/)
             assert.ok(!fs.existsSync(`${fdTmp}/uz06/evil.txt`))
+        })
+
+        //規格: JSDoc「含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject」, 反斜線寫法亦同; 僅名稱以'..'起首者解壓於目標內
+        it('UZ10 項目名之反斜線上層、絕對路徑與磁碟代號寫法皆reject, 名稱以..起首者寫入目標內', async function() {
+            let make = async (name) => {
+                let ph = 'z'.repeat(name.length)
+                return replaceName(await makeZip([[ph, 'x']], { level: 0 }), ph, name)
+            }
+            let bad = ['..\\e.txt', 'a\\..\\..\\e.txt', 'a/..', '/e.txt', '\\e.txt', 'C:e.txt', 'C:/e.txt']
+            for (let [i, name] of bad.entries()) {
+                let fd = `${fdTmp}/uz10/bad${i}`
+                fs.mkdirSync(fd, { recursive: true })
+                fs.writeFileSync(`${fdTmp}/uz10/bad${i}.zip`, await make(name))
+                assert.match(errMsg(await getRejection(wz.mZip.unzip(`${fdTmp}/uz10/bad${i}.zip`, `${fd}/box/out`))), /Unsafe filename/, name)
+                assert.strict.deepEqual(treeOf(fd), ['box/'], name)
+            }
+            let fd = `${fdTmp}/uz10/ok`
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(`${fdTmp}/uz10/ok.zip`, await make('..foo/e.txt'))
+            await wz.mZip.unzip(`${fdTmp}/uz10/ok.zip`, `${fd}/box/out`)
+            assert.strict.deepEqual(treeOf(fd), ['box/', 'box/out/', 'box/out/..foo/', 'box/out/..foo/e.txt'])
         })
 
         //規格: 同名項目依序寫出, 磁碟上為最後一筆(與readEntry取最後一筆一致)

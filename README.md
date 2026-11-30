@@ -204,3 +204,14 @@ test()
 // unzip2 with password finish: test2PW
 // unzip2 with password after
 ```
+
+## Breaking changes
+
+- `m7z.zipFile` and `m7z.zipFolder` pass the resolved absolute source path to 7-Zip, so entry names no longer depend on how the source path is written: they start at the source file or folder name. The archive layout changes when the source is given as:
+  - a relative path with at least one folder in front of the name and no `.` or `..` segment (e.g. `a/b/src`, `a\b\src`): the whole relative path used to be stored (`a/b/src/...`); entries now start at `src/...` (for `zipFile`, the file name only).
+  - a path ending in `.` or `..` (e.g. `.`, `./`, `a/src/.`, `sub/..`): the folder contents used to be stored at the archive root; they are now stored under the folder name.
+
+  When the target archive is inside the source folder, an existing target is now excluded for these paths too. A relative source file name starting with `-` or `@` is now compressed instead of being rejected.
+- `mZip.zipFolder` names the archive root folder after the last segment of the resolved source path. A source ending in `.` or `..` (e.g. `.`, `./`, `..`, `a/src/.`) used to produce a `./` entry with the contents at the archive root, or entry names starting with `../` that `unzip` and `listEntries` reject; entries are now stored under the folder name. When the source is a drive root or the file system root, there is no root folder entry (previously a `/` entry) and the contents are stored at the archive root.
+- `mZip.zipFile` names the entry after the resolved source file, so a path such as `a/f.txt/.` or `a/f.txt/x/..` (accepted on Windows) now yields the entry `f.txt` instead of `.` or `..`.
+- `m7z.unzip` passes resolved absolute paths to 7-Zip. A relative archive path with repeated separators (e.g. `a//b.7z`) or a file name starting with `-` is now extracted instead of being rejected. The 7-Zip output returned in `msg7z` shows the absolute archive path.

@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
 
 
 //rmForce, 刪除檔案或資料夾, Windows下遇暫時鎖定時重試
@@ -47,10 +48,9 @@ function commit(fpProduct, fpFinal) {
 }
 
 
-//isSameOrInside, 判斷p是否為fd本身或位於fd之內(Windows下不分大小寫)
+//isSameOrInside, 判斷p是否為fd本身或位於fd之內(Windows下不分大小寫): 同一路徑以path.relative為空字串判定, 位於其內以wsemi之isPathInside判定(其基準夾本身為外)
 function isSameOrInside(p, fd) {
-    let rel = path.relative(fd, p)
-    return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+    return path.relative(fd, p) === '' || isPathInside(fd, p)
 }
 
 

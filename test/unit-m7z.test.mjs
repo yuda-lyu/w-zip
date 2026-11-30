@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
 import wz from '../src/WZip.mjs'
-import { exe7zDefault, has7z, makeZip, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, getRejection, errMsg, treeOf, sha, assertSameTree, withTimeout } from './tools/helpers.mjs'
+import { exe7zDefault, has7z, makeZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, getRejection, errMsg, treeOf, sha, assertSameTree, withTimeout } from './tools/helpers.mjs'
 
 
 describe('m7z', function() {
@@ -250,6 +250,25 @@ describe('m7z', function() {
                 assert.strict.deepEqual(treeOf(`${fdTmp}/tg08/out`), ['box/', 'box/a.txt'])
             })
 
+            //規格: JSDoc「目標位於來源資料夾內時不含目標本身」與「壓縮檔內以來源資料夾名稱為根目錄」, 來源寫法(不以./起首之相對路徑)不影響結果
+            it('TG09 來源為不以./起首之相對路徑且目標在來源內時不含目標本身與暫存', async function() {
+                let forms = [['以/分隔', (v) => v], ['尾端/', (v) => `${v}/`]]
+                if (process.platform === 'win32') {
+                    forms.push(['以\\分隔', (v) => v.replaceAll('/', '\\')], ['大小寫不同', (v) => v.toUpperCase()])
+                }
+                for (let [i, [label, form]] of forms.entries()) {
+                    let fdBox = `${fdTmp}/tg09/${i}/box`
+                    fs.mkdirSync(fdBox, { recursive: true })
+                    fs.writeFileSync(`${fdBox}/a.txt`, 'aaa')
+                    let src = form(path.relative(process.cwd(), path.resolve(fdBox)).split(path.sep).join('/'))
+                    let fpInner = `${src}/inner.7z`
+                    await wz.m7z.zipFolder(src, fpInner)
+                    await wz.m7z.zipFolder(src, fpInner) //第二次時目標已存在於來源內
+                    await wz.m7z.unzip(`${fdBox}/inner.7z`, `${fdTmp}/tg09/${i}/out`)
+                    assert.strict.deepEqual(treeOf(`${fdTmp}/tg09/${i}/out`), ['box/', 'box/a.txt'], label)
+                }
+            })
+
             //規格: 目標無副檔名時沿用7z之命名(自動補.7z), 與修改前相同
             it('TG06 目標無副檔名時產生目標.7z', async function() {
                 let fd = `${fdTmp}/tg06`
@@ -296,6 +315,51 @@ describe('m7z', function() {
                 await wz.m7z.zipFolder(fdSrc, `${fdTmp}/mz02.7z`)
                 await wz.m7z.unzip(`${fdTmp}/mz02.7z`, `${fdTmp}/mz02Out`)
                 assertSameTree(fdSrc, `${fdTmp}/mz02Out/srcTree`)
+            })
+
+            //規格: JSDoc「壓縮檔內以來源資料夾名稱為根目錄」「壓縮檔內項目名為來源檔名」, 來源以任一相對寫法(含不以./起首、以.或..結尾、檔名以-或@起首)給定時皆同
+            it('MZ18 來源以各種相對路徑給定時壓縮檔內以來源名稱起始', async function() {
+                let fd = path.resolve(fdTmp, 'mz18')
+                let fdBox = path.join(fd, 'box')
+                fs.mkdirSync(path.join(fdBox, 'sub'), { recursive: true })
+                for (let f of ['f.txt', '-dash.txt', '@at.txt', path.join('sub', 'g.txt')]) {
+                    fs.writeFileSync(path.join(fdBox, f), f)
+                }
+                let rel = path.relative(process.cwd(), fdBox).split(path.sep).join('/')
+                let cwd0 = process.cwd()
+                let n = 0
+                //zipAt, 於工作目錄wd以fun壓縮src, 回傳解壓後之樹狀結構
+                let zipAt = async (wd, fun, src) => {
+                    n++
+                    let tar = path.join(fd, `o${n}.7z`)
+                    process.chdir(wd)
+                    try {
+                        await fun(src, tar)
+                    }
+                    finally {
+                        process.chdir(cwd0)
+                    }
+                    await wz.m7z.unzip(tar, path.join(fd, `u${n}`))
+                    return treeOf(path.join(fd, `u${n}`))
+                }
+                let expFolder = ['box/', 'box/-dash.txt', 'box/@at.txt', 'box/f.txt', 'box/sub/', 'box/sub/g.txt']
+                let folders = [
+                    [cwd0, rel], [cwd0, `${rel}/`], [cwd0, `./${rel}`], [cwd0, `${rel}/.`],
+                    [fdBox, '.'], [fdBox, './'], [fdBox, 'sub/..'], [path.join(fdBox, 'sub'), '..'], [fd, 'box'],
+                ]
+                if (process.platform === 'win32') {
+                    folders.push([cwd0, rel.replaceAll('/', '\\')])
+                }
+                for (let [wd, src] of folders) {
+                    assert.strict.deepEqual(await zipAt(wd, wz.m7z.zipFolder, src), expFolder, `zipFolder ${src}`)
+                }
+                let files = [
+                    [cwd0, `${rel}/f.txt`, 'f.txt'], [cwd0, `./${rel}/f.txt`, 'f.txt'], [fdBox, 'f.txt', 'f.txt'], [fd, 'box/f.txt', 'f.txt'],
+                    [fdBox, '-dash.txt', '-dash.txt'], [fdBox, '@at.txt', '@at.txt'],
+                ]
+                for (let [wd, src, name] of files) {
+                    assert.strict.deepEqual(await zipAt(wd, wz.m7z.zipFile, src), [name], `zipFile ${src}`)
+                }
             })
 
             //規格: 空資料夾結構保留
@@ -403,6 +467,55 @@ describe('m7z', function() {
                 await wz.m7z.unzip(`${fdTmp}/mz11/slip.zip`, `${fdTmp}/mz11/out`)
                 assert.ok(!fs.existsSync(`${fdTmp}/mz11/evil.txt`))
                 assert.ok(fs.existsSync(`${fdTmp}/mz11/out/ok.txt`))
+            })
+
+            //規格: 不得寫出目標資料夾外, 含根目錄起首、磁碟代號與反斜線寫法之項目名(7z去除路徑起首與'..'); 項目名一律指向本案夾具內之outside, 任一寫出即可見
+            it('MZ20 項目名為上層或絕對路徑之zip不寫出目標外', async function() {
+                let fd = path.resolve(fdTmp, 'mz20')
+                let fdOutside = path.join(fd, 'outside')
+                fs.mkdirSync(fdOutside, { recursive: true })
+                let drive = path.parse(fd).root
+                let noDrive = fdOutside.slice(drive.length).split(path.sep).join('/')
+                let names = ['../../outside/e1.txt', '..\\..\\outside\\e2.txt', 'a/../../../outside/e3.txt', `/${noDrive}/e4.txt`, `${fdOutside.split(path.sep).join('/')}/e5.txt`]
+                if (process.platform === 'win32') {
+                    names.push(`${fdOutside}\\e6.txt`)
+                }
+                for (let [i, name] of names.entries()) {
+                    let fdCase = path.join(fd, `c${i}`, 'l1')
+                    fs.mkdirSync(fdCase, { recursive: true })
+                    let ph = 'z'.repeat(Buffer.byteLength(name))
+                    let fp = path.join(fd, `s${i}.zip`)
+                    fs.writeFileSync(fp, replaceName(await makeZip([[ph, 'x']], { level: 0 }), ph, name))
+                    await wz.m7z.unzip(fp, path.join(fdCase, 'out')).catch(() => {}) //reject亦屬未寫出目標外
+                    assert.strict.deepEqual(fs.readdirSync(fdOutside), [], name)
+                    assert.strict.deepEqual(fs.readdirSync(fdCase).filter((v) => v !== 'out'), [], name)
+                    assert.strict.deepEqual(fs.readdirSync(path.dirname(fdCase)), ['l1'], name)
+                }
+            })
+
+            //規格: JSDoc「解壓縮檔案至資料夾」, 壓縮檔與目標以任一相對寫法(含重複分隔符號、以-或@起首)給定時皆可解壓
+            it('MZ19 解壓之壓縮檔與目標以含重複分隔符號或-起首之相對路徑給定時皆可解壓', async function() {
+                let fd = path.resolve(fdTmp, 'mz19')
+                fs.mkdirSync(path.join(fd, 'a'), { recursive: true })
+                await wz.m7z.zipFile(fpTxt, path.join(fd, 'a', 'b.7z'))
+                for (let f of ['-c.7z', '@d.7z']) {
+                    fs.copyFileSync(path.join(fd, 'a', 'b.7z'), path.join(fd, f))
+                }
+                let rows = [
+                    ['a//b.7z', 'o1'], ['-c.7z', 'o2'], ['@d.7z', 'o3'], ['a/b.7z', '-o4'], ['a/b.7z', 'o5//x'], ['a//b.7z', '@o6'], ['./a//b.7z', 'o7'],
+                ]
+                let cwd0 = process.cwd()
+                for (let [src, tar] of rows) {
+                    process.chdir(fd)
+                    try {
+                        let r = await wz.m7z.unzip(src, tar)
+                        assert.ok(r.state.startsWith('finish: '), r.state)
+                    }
+                    finally {
+                        process.chdir(cwd0)
+                    }
+                    assert.strict.equal(sha(path.join(fd, tar, 'a.txt')), sha(fpTxt), `${src} -> ${tar}`)
+                }
             })
 
             //規格: 程式回傳{state, msg7z}

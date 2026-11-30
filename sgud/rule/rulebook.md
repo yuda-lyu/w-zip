@@ -40,7 +40,7 @@
 
 ## R5 replaceTarget 機制不變
 
-- 規則:`replaceTarget`(暫存同層、成功才改名、失敗清除、備份還原)與 `getTargetError` 不修改;`writeZip` 只在 `fun(fpOut)` 內產出單一檔案.
+- 規則:`replaceTarget`(暫存同層、成功才改名、失敗清除、備份還原)與 `getTargetError` 不修改;`writeZip` 只在 `fun(fpOut)` 內產出單一檔案.(`isSameOrInside` 之路徑判定見 R10.)
 - 對應測試:既有 `unit-mZip.test.mjs` TG01–TG08、ZF/ZD 系列;新增 ER01/ER02/ER08 之失敗路徑.
 
 ## R6 測試資料
@@ -86,3 +86,34 @@
 - `unzip`:整個壓縮檔 `fs.readFileSync` 入記憶體(>2 GiB 直接失敗),每個項目以 `Uint8ArrayWriter` 整個解出後 `writeFileSync`(單一項目須放得進記憶體).為獨立路徑,與 zip 寫出不共用(僅 `readZip` 之 `createFileReader` 共用,行為不變).
 - `listEntries`/`readEntry`:給檔案路徑時為隨機讀取(只讀中央目錄與所需項目);`readEntry` 回傳值本身即項目全量(API 設計).
 - `m7z`:交外部 7z 行程,node 端不載入內容.
+
+## R10 路徑判定與交給外部程式之路徑;項目名逃逸檢查不得放寬
+
+- 規格來源:wsemi 1.9.86 之 `isPathInside`(嚴格版,基準夾本身為「外」;以分段判定,名稱以 `..` 起首者仍在其內;無效路徑〔空字串、含 NUL、非字串〕回 `false`).
+- 規則:判斷路徑是否位於基準夾內一律經 `wsemi/src/isPathInside.mjs`;需「基準夾本身亦為內」者寫 `path.relative(b, p) === '' || isPathInside(b, p)`,收於 `src/replaceTarget.mjs` 之 `isSameOrInside(p, fd)`(單一擁有者,引數順序為路徑在前、基準夾在後).不得自寫分段比對,不得以 `startsWith('..')` 前綴判定(會把名稱以 `..` 起首之子項判為在外).
+- 規則:`unzip`、`listEntries`、`readEntry` 之項目名逃逸檢查由 zip.js 讀取端(預設 `balanced`)為之:含 `..` 分段(`/` 或 `\`)、`/` 或 `\` 起首、磁碟代號起首者整個壓縮檔 reject.`ZipReader` 之選項不得傳 `filenameValidation`/`strictness` 之 `'tolerant'`,本套件亦不自寫第二套判定.`m7z.unzip` 交 7z 處理(項目路徑之 `..` 與路徑起首由 7z 去除或改寫,落點在目標內).
+- 規則:壓縮檔內項目名不得由使用者給之路徑字串直接組成:`mZip` 之單檔項目名與資料夾根目錄名取 `path.basename(path.resolve(fpSrc))`(原字串之末段可能為 `.`、`..`,產出 `./`、`../` 項目);名稱為空字串(磁碟或檔案系統根目錄為來源)時不加根目錄項.
+- 規則:判斷兩路徑是否為同一路徑(如排除既有目標)一律以 `path.relative(a, b) === ''`(依平台;Windows 不分大小寫),不得以字串相等比較.小寫相同而檔案系統視為不同之檔名(如 `k` 與 U+212A)一併視為同一路徑,接受.
+- 規則:交給 7z 之路徑一律為解析後之絕對路徑:壓縮來源(`zip()`)、解壓之壓縮檔與輸出資料夾(`unzip`).相對寫法會使 7z 於壓縮時存入整段相對路徑或只存內容(`getExcludes` 之排除樣式隨之對不上)、解壓時找不到含重複分隔符號之壓縮檔,以 `-` 起首之相對檔名被當開關、壓縮時以 `@` 起首者被當清單檔.行為改變記於 README〈Breaking changes〉.
+- 盤點指令:`git grep -nE "startsWith\(|path\.relative\(|path\.resolve\(|isAbsolute|path\.sep|fpTarAbs|isPathInside|isSameOrInside|filenameValidation|strictness|execProcess" -- src`.
+- 站點全集(`src/`):
+
+  | 站點 | 判定 | 判準 |
+  |---|---|---|
+  | `replaceTarget.mjs` `isSameOrInside` | 同一路徑＝`path.relative` 為空字串;之內＝`isPathInside` | 已套 |
+  | `replaceTarget.mjs` `getTargetError`:工作目錄位於目標內 | `isSameOrInside(process.cwd(), fpTarAbs)` | 已套(經 `isSameOrInside`) |
+  | `replaceTarget.mjs` `getTargetError`:來源位於目標內 | `isSameOrInside(path.resolve(fpSrc), fpTarAbs)` | 已套(同上) |
+  | `mZip.mjs` `zipFolder`:列舉項目位於進行中之暫存資料夾內 | `isSameOrInside(p, fdTemp)` | 已套(同上) |
+  | `m7z.mjs` `getExcludes`:目標位於來源內 | `isSameOrInside(fpTarAbs, fdSrc)` | 已套(同上) |
+  | `mZip.mjs` `zipFolder`:排除既有目標 | `path.relative(fpTarAbs, p) !== ''` | 已套(同一路徑) |
+  | `m7z.mjs` `zip()`:交給 7z 之壓縮來源(`zipFile`、`zipFolder`) | `path.resolve(fpSrc)` | 已套 |
+  | `m7z.mjs` `unzip`:交給 7z 之壓縮檔與輸出路徑 | `path.resolve(fpSrc)`、`'-o' + path.resolve(fdOut)` | 已套(`fdOut` 由 `replaceTarget` 給出時已為絕對路徑) |
+  | `mZip.mjs` `zipFolder`:根目錄名 | `path.basename(path.resolve(fpSrc))`,空字串時無根目錄項 | 已套 |
+  | `mZip.mjs` `zipFile`:項目名 | `path.basename(path.resolve(fpSrc))` | 已套 |
+  | `mZip.mjs` `zipFolder` 之子項名 `path.join(bn, path.relative(fpSrc, item.path))` | `path.relative` 兩端皆解析,與寫法無關 | 已套(不需另行解析) |
+  | `m7z.mjs` `getExcludes` 之 `-x!` 相對路徑 | 由已解析之路徑組成 | 已套 |
+  | `mZip.unzip` 之 `path.join(fdOut, entry.filename)` 落點、`m7z.unzip` | 交 zip.js／7z(見上規則) | 刻意不套 |
+  | `test/tools/replaceTargetV1047.mjs`、`mZipV1047.mjs` | 凍結之 1.0.47 對照 | 刻意不套(R3) |
+
+- 對應測試:`test/unit-replaceTarget.test.mjs` RT01、RT02、RT07、RT08(`isSameOrInside` 判定表)、RT09(工作目錄)、RT10(來源)、RT11–RT13(`zipFolder` 暫存排除;以掛鉤使暫存內之寫出中壓縮檔於列舉前已落地,不依串流開檔時序)、RT14–RT16(`m7z.zipFolder` 排除參數,需 7-Zip,來源給絕對路徑)、RT17(含 NUL 之公開函數行為)、RT18–RT21(四個站點之接線:`test/tools/wiringIsPathInside.mjs` 以解析掛鉤換替身);`test/unit-mZip.test.mjs` UZ06、UZ10(解壓項目名)、TG09、TG10(既有目標之同一路徑,含大小寫),`test/unit-m7z.test.mjs` TG09(不以 `./` 起首之相對來源且目標在來源內)、MZ18(各種相對寫法之壓縮檔內名稱)、MZ19(解壓之路徑寫法)、MZ11、MZ20(解壓之上層與絕對路徑項目名不寫出目標外),`test/unit-mZip.test.mjs` ZF14、ZD11(來源寫法不影響項目名)、ZD12(根目錄來源;`test/tools/rootSrcProbe.mjs` 以解析掛鉤換列舉替身,不掃描磁碟),`test/unit-zipRead.test.mjs` P04f(列舉與讀取).指令:`npx mocha --no-parallel test/unit-replaceTarget.test.mjs --timeout 180000`.
+- 變異:`node test/tools/mutateReplaceTarget.mjs [M編號,...]`(M1–M22,各自須使至少一條測試轉紅;M1 為退回前綴判定,M15 為改回自寫分段比對〔行為相同,只有 RT18–RT21 能抓〕,M16 為既有目標回到字串比較,M17 為拿掉既有目標排除,M18 為拿掉 7z 來源之 `path.resolve`,M19、M21 為項目名回到原字串,M20 為根目錄來源仍加根目錄項,M22 為拿掉解壓壓縮檔路徑之 `path.resolve`;解壓輸出路徑之 `path.resolve` 拿掉為等價改動〔傳入值已解析,`unit-m7z` 全過〕,不列入工具);跑變異前先以未改之 `src` 跑各組測試,有紅即中止;`--src=<資料夾>` 可改測指定原始碼(取修前結果).`src` 改動後樣式可能不再命中而丟錯,須同步更新該工具之樣式.

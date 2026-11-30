@@ -1,12 +1,30 @@
+import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
+import { execFileSync } from 'child_process'
+import { fileURLToPath } from 'url'
 import { getTargetError, isSameOrInside } from '../src/replaceTarget.mjs'
+import wz from '../src/WZip.mjs'
+import { has7z, treeOf, getRejection, errMsg } from './tools/helpers.mjs'
 
 
 describe('replaceTarget', function() {
 
     let cwd = process.cwd()
     let fdSrc = path.join(cwd, 'test', '_tmp', 'rt', 'src')
+    let fdRt = './test/_tmp/rt'
+    let isWin = process.platform === 'win32'
+
+    after(function() {
+        fs.rmSync(fdRt, { recursive: true, force: true })
+        try {
+            fs.rmdirSync('./test/_tmp') //僅於已無其他測試暫存時移除
+        }
+        catch (err) {}
+    })
+
+    //otherDrive, 將絕對路徑之磁碟代號換為另一個(僅供字串判定, 不存取該磁碟)
+    let otherDrive = (p) => (path.parse(cwd).root.toUpperCase().startsWith('Z') ? 'Y' : 'Z') + p.slice(1)
 
     describe('isSameOrInside', function() {
 
@@ -26,6 +44,49 @@ describe('replaceTarget', function() {
                 this.skip()
             }
             assert.strict.equal(isSameOrInside(fdSrc.toUpperCase(), fdSrc.toLowerCase()), true)
+        })
+
+        //規格: 以路徑分段判定, 本身與其內者為true; 上層、兄弟、他處(含他磁碟與UNC)為false; 僅名稱以'..'起首者仍在其內
+        it('RT07 分段判定表: ..foo、..、../x、本身、子項、他處', function() {
+            let b = fdSrc
+            let s = path.sep
+            let rows = [
+                ['本身', b, true],
+                ['本身加尾端分隔符號', b + s, true],
+                ['子項', path.join(b, 'x'), true],
+                ['深層子項', path.join(b, 'x', 'y', 'z.txt'), true],
+                ['名稱為..foo之子項', path.join(b, '..foo'), true],
+                ['..foo下之子項', path.join(b, '..foo', 'x'), true],
+                ['名稱為...之子項', b + s + '...', true],
+                ['名稱以..起首之深層子項', path.join(b, 'x', '..y'), true],
+                ['..', b + s + '..', false],
+                ['../x', b + s + '..' + s + 'x', false],
+                ['子項再退回上層', b + s + 'x' + s + '..' + s + '..', false],
+                ['子項再退回本身', b + s + 'x' + s + '..', true],
+                ['上層', path.dirname(b), false],
+                ['根目錄', path.parse(b).root, false],
+                ['同前綴兄弟', b + '2', false],
+                ['他處絕對路徑', path.join(path.parse(b).root, 'wzip-far', 'x'), false],
+            ]
+            if (isWin) {
+                rows.push(['大小寫不同之本身', b.toUpperCase(), true])
+                rows.push(['大小寫不同之子項', path.join(b.toUpperCase(), 'x'), true])
+                rows.push(['大小寫不同之..foo子項', path.join(b.toUpperCase(), '..FOO'), true])
+                rows.push(['以/分隔之子項', b.replaceAll('\\', '/') + '/x', true])
+                rows.push(['他磁碟同路徑', otherDrive(b), false])
+                rows.push(['他磁碟子項', otherDrive(path.join(b, 'x')), false])
+                rows.push(['UNC', '\\\\srv\\share\\x', false])
+            }
+            for (let [label, p, exp] of rows) {
+                assert.strict.equal(isSameOrInside(p, b), exp, label)
+            }
+        })
+
+        //規格: 相對路徑依工作目錄解析後判定
+        it('RT08 相對路徑依工作目錄解析', function() {
+            assert.strict.equal(isSameOrInside('./test/_tmp/rt/src/x', './test/_tmp/rt/src'), true)
+            assert.strict.equal(isSameOrInside(path.join(fdSrc, '..foo'), './test/_tmp/rt/src'), true)
+            assert.strict.equal(isSameOrInside('./test/_tmp/rt', './test/_tmp/rt/src'), false)
         })
 
     })
@@ -64,6 +125,265 @@ describe('replaceTarget', function() {
             assert.strict.equal(getTargetError(path.join(fdSrc, 'inner.zip'), fdSrc), '')
             assert.strict.equal(getTargetError(path.join(path.dirname(fdSrc), 'out.zip'), fdSrc), '')
             assert.strict.equal(getTargetError('./test/_tmp/rt/out', fdSrc), '')
+        })
+
+        //規格: 目標不得為目前工作目錄或其上層(分段判定); 站點為「工作目錄是否位於目標內」
+        it('RT09 工作目錄位於目標內之判定表', function() {
+            let fd = path.resolve(fdRt, 'site1')
+            let tar = path.join(fd, 'tar')
+            for (let d of [path.join(tar, 'sub'), path.join(tar, '..foo', 'x'), path.join(fd, 'other')]) {
+                fs.mkdirSync(d, { recursive: true })
+            }
+            let src = path.join(fd, 'far', 'a.txt') //來源不在任一目標內, 使各列僅由工作目錄之判定決定
+            let rows = [
+                ['工作目錄即目標', tar, tar, 'unsafe fpTar'],
+                ['工作目錄為目標子項', path.join(tar, 'sub'), tar, 'unsafe fpTar'],
+                ['工作目錄為目標下之..foo', path.join(tar, '..foo'), tar, 'unsafe fpTar'],
+                ['工作目錄為目標下之..foo深層', path.join(tar, '..foo', 'x'), tar, 'unsafe fpTar'],
+                ['目標為工作目錄之子項(相對為..)', tar, path.join(tar, 'sub'), ''],
+                ['目標為工作目錄之兄弟(相對為../x)', path.join(fd, 'other'), tar, ''],
+                ['目標在他處絕對路徑', tar, path.join(path.parse(tar).root, 'wzip-nowhere'), ''],
+            ]
+            if (isWin) {
+                rows.push(['目標大小寫不同', path.join(tar, 'sub'), tar.toUpperCase(), 'unsafe fpTar'])
+                rows.push(['目標在他磁碟', tar, otherDrive(tar), ''])
+            }
+            let cwd0 = process.cwd()
+            try {
+                for (let [label, wd, t, exp] of rows) {
+                    process.chdir(wd)
+                    assert.strict.equal(getTargetError(t, src), exp, label)
+                }
+            }
+            finally {
+                process.chdir(cwd0)
+            }
+        })
+
+        //規格: 目標不得為來源本身或來源之上層(分段判定); 站點為「來源是否位於目標內」
+        it('RT10 來源位於目標內之判定表', function() {
+            let tar = path.resolve(fdRt, 'site2', 'tar')
+            let s = path.sep
+            let rows = [
+                ['來源即目標', tar, 'unsafe fpTar'],
+                ['來源為目標子項', path.join(tar, 'a.txt'), 'unsafe fpTar'],
+                ['來源為目標下之..foo', path.join(tar, '..foo'), 'unsafe fpTar'],
+                ['來源為目標下之..foo深層', path.join(tar, '..foo', 'a.txt'), 'unsafe fpTar'],
+                ['目標為來源之子項(相對為..)', path.dirname(tar), ''],
+                ['來源為目標之兄弟(相對為../x)', tar + s + '..' + s + 'x', ''],
+                ['來源為同前綴兄弟', tar + '2', ''],
+                ['來源在他處絕對路徑', path.join(path.parse(tar).root, 'wzip-far', 'a.txt'), ''],
+            ]
+            if (isWin) {
+                rows.push(['來源大小寫不同', path.join(tar.toUpperCase(), 'a.txt'), 'unsafe fpTar'])
+                rows.push(['來源在他磁碟', otherDrive(path.join(tar, 'a.txt')), ''])
+            }
+            for (let [label, src, exp] of rows) {
+                assert.strict.equal(getTargetError(tar, src), exp, label)
+            }
+        })
+
+    })
+
+    //buildSite, 建立站點測試之來源資料夾(含名稱以'..'起首之檔案與資料夾)
+    let buildSite = (fd) => {
+        fs.mkdirSync(path.join(fd, '..dir'), { recursive: true })
+        fs.mkdirSync(path.join(fd, 'sub'), { recursive: true })
+        for (let f of ['a.txt', '..a.txt', path.join('..dir', 'f.txt'), path.join('sub', 'g.txt')]) {
+            fs.writeFileSync(path.join(fd, f), 'x')
+        }
+    }
+
+    //siteItems, buildSite之全部項目(資料夾以'/'結尾), 根資料夾名為bn
+    let siteItems = (bn) => ['', '..a.txt', '..dir/', '..dir/f.txt', 'a.txt', 'sub/', 'sub/g.txt'].map((v) => `${bn}/${v}`)
+
+    describe('mZip.zipFolder之暫存排除', function() {
+
+        //規格: JSDoc「目標位於來源資料夾內時不含目標本身」, 暫存資料夾(含寫出中之壓縮檔)亦不得進入壓縮檔; 站點為「列舉項目是否位於暫存資料夾內」
+        let listSorted = async (fp) => (await wz.mZip.listEntries(fp)).map((v) => v.filename).sort()
+
+        //presentOutput, 於fun執行期間使寫出串流之產物檔於建立串流前即存在(列舉來源時暫存內之寫出中壓縮檔必定已落地, 不依串流開檔之時序), 回傳建立串流次數, 結束後還原
+        let presentOutput = async (fun) => {
+            let create0 = fs.createWriteStream
+            let n = 0
+            fs.createWriteStream = (fp, ...a) => {
+                n++
+                fs.writeFileSync(fp, '')
+                return create0.call(fs, fp, ...a)
+            }
+            try {
+                await fun()
+            }
+            finally {
+                fs.createWriteStream = create0
+            }
+            return n
+        }
+
+        it('RT11 目標在來源內且名稱以..起首: 暫存與目標不進入壓縮檔, 其餘項目(含..開頭者)全部保留', async function() {
+            this.timeout(20000)
+            for (let [name, tarRel] of [['同層', '..out.zip'], ['..dir內', path.join('..dir', '..out.zip')]]) {
+                let fd = path.join(fdRt, 'site3', name)
+                let src = path.join(fd, 'src')
+                buildSite(src)
+                let tar = path.join(src, tarRel)
+                assert.strict.equal(await presentOutput(() => wz.mZip.zipFolder(src, tar)), 1)
+                assert.strict.deepEqual(await listSorted(tar), siteItems('src').sort(), `${name} 首次`)
+                assert.strict.equal(await presentOutput(() => wz.mZip.zipFolder(src, tar)), 1) //第二次時目標已存在於來源內
+                assert.strict.deepEqual(await listSorted(tar), siteItems('src').sort(), `${name} 覆寫`)
+            }
+        })
+
+        it('RT12 Windows下目標路徑大小寫與來源不同時仍排除暫存', async function() {
+            if (!isWin) {
+                this.skip()
+            }
+            this.timeout(20000)
+            let src = path.join(fdRt, 'site3case', 'src')
+            buildSite(src)
+            let tar = path.join(src.toUpperCase(), '..out.zip') //既有目標不存在, 只驗暫存
+            assert.strict.equal(await presentOutput(() => wz.mZip.zipFolder(src, tar)), 1)
+            assert.strict.deepEqual(await listSorted(tar), siteItems('src').sort())
+        })
+
+        it('RT13 目標在來源之兄弟資料夾: 來源項目全部保留', async function() {
+            this.timeout(20000)
+            let fd = path.join(fdRt, 'site3out')
+            let src = path.join(fd, 'src')
+            buildSite(src)
+            let tar = path.join(fd, '..dst', 'out.zip')
+            await wz.mZip.zipFolder(src, tar)
+            assert.strict.deepEqual(await listSorted(tar), siteItems('src').sort())
+        })
+
+    })
+
+    describe('m7z.zipFolder之排除參數', function() {
+
+        //規格: JSDoc「目標位於來源資料夾內時不含目標本身」; 站點為「目標是否位於來源內」, 位於內時以排除參數排除暫存資料夾與既有目標
+        let listExtract = async (fp, fdOut) => {
+            await wz.m7z.unzip(fp, fdOut)
+            return treeOf(fdOut)
+        }
+        let expTree = ['src/', 'src/..a.txt', 'src/..dir/', 'src/..dir/f.txt', 'src/a.txt', 'src/sub/', 'src/sub/g.txt']
+
+        beforeEach(function() {
+            if (!has7z()) {
+                this.skip()
+            }
+        })
+
+        it('RT14 目標在來源內且名稱以..起首: 暫存與既有目標不進入壓縮檔', async function() {
+            this.timeout(25000)
+            for (let [name, tarRel] of [['同層', '..old.7z'], ['..dir內', path.join('..dir', 'old.7z')]]) {
+                let fd = path.resolve(fdRt, 'site4', name)
+                let src = path.join(fd, 'src')
+                buildSite(src)
+                let tar = path.join(src, tarRel)
+                await wz.m7z.zipFolder(src, tar)
+                assert.strict.deepEqual(await listExtract(tar, path.join(fd, 'out1')), expTree.slice().sort(), `${name} 首次`)
+                await wz.m7z.zipFolder(src, tar) //第二次時目標已存在於來源內
+                assert.strict.deepEqual(await listExtract(tar, path.join(fd, 'out2')), expTree.slice().sort(), `${name} 覆寫`)
+            }
+        })
+
+        it('RT15 目標路徑大小寫與來源不同時仍排除暫存與既有目標', async function() {
+            this.timeout(25000)
+            let fd = path.resolve(fdRt, 'site4case')
+            let src = path.join(fd, 'src')
+            buildSite(src)
+            await wz.m7z.zipFolder(src, path.join(src, '..old.7z'))
+            await wz.m7z.zipFolder(src, path.join(src.toUpperCase(), '..OLD.7z'))
+            assert.strict.deepEqual(await listExtract(path.join(src, '..old.7z'), path.join(fd, 'out')), expTree.slice().sort())
+        })
+
+        it('RT16 目標在來源之兄弟資料夾: 來源項目全部保留', async function() {
+            this.timeout(25000)
+            let fd = path.resolve(fdRt, 'site4out')
+            let src = path.join(fd, 'src')
+            buildSite(src)
+            let tar = path.join(fd, '..dst', 'out.7z')
+            await wz.m7z.zipFolder(src, tar)
+            assert.strict.deepEqual(await listExtract(tar, path.join(fd, 'out')), expTree.slice().sort())
+        })
+
+    })
+
+    describe('含NUL之路徑', function() {
+
+        //規格: 公開函數於NUL路徑一律reject: 來源者為'invalid path of source file', 目標者為Node之ERR_INVALID_ARG_VALUE
+        it('RT17 mZip與m7z之來源或目標含NUL時reject', async function() {
+            this.timeout(20000)
+            let fd = path.join(fdRt, 'nul')
+            buildSite(path.join(fd, 'src'))
+            let fpTxt = path.join(fd, 'src', 'a.txt')
+            let fdOk = path.join(fd, 'src')
+            let fpZip = path.join(fd, 'a.zip')
+            await wz.mZip.zipFile(fpTxt, fpZip)
+            let tarNul = path.join(fd, 'o\0.zip')
+            let rows = [
+                ['mZip.zipFile', () => wz.mZip.zipFile(fpTxt + '\0', fpZip), () => wz.mZip.zipFile(fpTxt, tarNul)],
+                ['mZip.zipFolder', () => wz.mZip.zipFolder(fdOk + '\0', fpZip), () => wz.mZip.zipFolder(fdOk, tarNul)],
+                ['mZip.unzip', () => wz.mZip.unzip(fpZip + '\0', path.join(fd, 'u')), () => wz.mZip.unzip(fpZip, tarNul)],
+                ['m7z.zipFile', () => wz.m7z.zipFile(fpTxt + '\0', fpZip), () => wz.m7z.zipFile(fpTxt, tarNul)],
+                ['m7z.zipFolder', () => wz.m7z.zipFolder(fdOk + '\0', fpZip), () => wz.m7z.zipFolder(fdOk, tarNul)],
+                ['m7z.unzip', () => wz.m7z.unzip(fpZip + '\0', path.join(fd, 'u')), () => wz.m7z.unzip(fpZip, tarNul)],
+            ]
+            for (let [label, funSrc, funTar] of rows) {
+                assert.strict.equal(await getRejection(funSrc()), 'invalid path of source file', `${label} 來源`)
+                let e = await getRejection(funTar())
+                assert.ok(/ERR_INVALID_ARG_VALUE/.test(`${e && e.code} ${errMsg(e)}`), `${label} 目標: ${errMsg(e)}`)
+            }
+        })
+
+    })
+
+    describe('接線', function() {
+
+        //規格: 四個路徑內判定站點皆經wsemi之isPathInside(基準夾, 路徑), 替身一律回false時「位於其內」之判定隨之改變
+        let r = null
+        let fdW = path.join(fdRt, 'wiring')
+
+        before(function() {
+            this.timeout(30000)
+            for (let d of ['tar/sub', 'far', 'src', 'src7']) {
+                fs.mkdirSync(path.join(fdW, d), { recursive: true })
+            }
+            fs.writeFileSync(path.join(fdW, 'src', 'a.txt'), 'x')
+            fs.writeFileSync(path.join(fdW, 'src7', 'a.txt'), 'x')
+            let script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'wiringIsPathInside.mjs')
+            let out = execFileSync(process.execPath, [script, fdW, has7z() ? '7z' : ''], { encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+            r = JSON.parse(out.trim().split('\n').pop())
+        })
+
+        //has, calls是否含引數[a, b]
+        let has = (calls, a, b) => calls.some((c) => c[0] === a && c[1] === b)
+
+        it('RT18 工作目錄位於目標內之判定經isPathInside', function() {
+            assert.ok(has(r.cwdInTar.real.calls, r.fdTar, r.cwdInTar.cwd), JSON.stringify(r.cwdInTar.real.calls))
+            assert.strict.equal(r.cwdInTar.real.result, 'unsafe fpTar')
+            assert.strict.equal(r.cwdInTar.deny.result, '')
+        })
+
+        it('RT19 來源位於目標內之判定經isPathInside', function() {
+            let fpSrcIn = path.join(r.fdTar, 'a.txt')
+            assert.ok(has(r.srcInTar.real.calls, r.fdTar, fpSrcIn), JSON.stringify(r.srcInTar.real.calls))
+            assert.strict.equal(r.srcInTar.real.result, 'unsafe fpTar')
+            assert.strict.equal(r.srcInTar.deny.result, '')
+        })
+
+        it('RT20 mZip.zipFolder之暫存排除經isPathInside', function() {
+            let fpItem = path.resolve(fdW, 'src', 'a.txt')
+            let ok = r.zipTemps.calls.some(([base, p]) => /\.wzip-tmp-[^\\/]+$/.test(base) && p === fpItem)
+            assert.ok(ok, JSON.stringify(r.zipTemps.calls))
+        })
+
+        it('RT21 m7z.zipFolder之排除參數經isPathInside', function() {
+            if (!has7z()) {
+                this.skip()
+            }
+            let src7 = path.resolve(fdW, 'src7')
+            assert.ok(has(r.excl7z.calls, src7, path.join(src7, 'out.7z')), JSON.stringify(r.excl7z.calls))
         })
 
     })
