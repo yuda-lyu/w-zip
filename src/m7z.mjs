@@ -1,10 +1,12 @@
 import fs from 'fs'
 import path from 'path'
-import get from 'lodash-es/get.js'
 import execProcess from 'wsemi/src/execProcess.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
-import checkLevel from './checkLevel.mjs'
-import replaceTarget, { isSameOrInside } from './replaceTarget.mjs'
+import readOpt from './readOpt.mjs'
+import replaceTarget, { isSameOrInside, inFrame } from './replaceTarget.mjs'
 
 
 /**
@@ -142,16 +144,29 @@ function m7z() {
     }
 
 
-    //getExcludes, 目標位於來源資料夾內時, 以7z之排除參數排除暫存資料夾與既有目標(與先刪除目標再壓縮之結果相同)
+    //getLanding, 7z實際產出之壓縮檔位置(即取代目標之落點): 目標檔名不含'.'時7z自動補'.7z'(2026-12-06以7-Zip 26.01實測: out→out.7z、'noext '→'noext .7z'; out.、.out、a.b、a.7z、a.zip、v1.2皆不補), 其餘為目標本身; Windows下檔名尾端之'.'與空白由系統去除(out.→out)
+    function getLanding(fpTarAbs) {
+        let base = path.basename(fpTarAbs)
+        if (!base.includes('.')) {
+            base += '.7z'
+        }
+        else if (process.platform === 'win32') {
+            base = base.replace(/[. ]+$/, '')
+        }
+        return path.join(path.dirname(fpTarAbs), base)
+    }
+
+
+    //getExcludes, 目標位於來源資料夾內時, 以7z之排除參數排除暫存資料夾與既有目標(與先刪除目標再壓縮之結果相同); 既有目標為補名後之實際落點(getLanding), 且以實體路徑判定其是否位於來源內(目標或來源以連結等別名寫法給定時亦同), 排除樣式以來源之字面寫法表達(inFrame)
     function getExcludes(fpSrc, fpTar, fpOut) {
         let fdSrc = path.resolve(fpSrc)
-        let fpTarAbs = path.resolve(fpTar)
-        if (!isSameOrInside(fpTarAbs, fdSrc)) {
+        let landing = inFrame(getLanding(path.resolve(fpTar)), fdSrc)
+        if (!isSameOrInside(landing, fdSrc)) {
             return []
         }
         return [
             `-xr!${path.basename(path.dirname(fpOut))}`, //暫存資料夾名稱含亂數, 遞迴排除不會誤排他檔
-            `-x!${path.relative(path.dirname(fdSrc), fpTarAbs)}`, //既有目標, 以壓縮檔內路徑排除
+            `-x!${path.relative(path.dirname(fdSrc), landing)}`, //既有目標(實際落點), 以壓縮檔內路徑排除
         ]
     }
 
@@ -159,39 +174,36 @@ function m7z() {
     /**
      * 壓縮檔案
      *
-     * 壓縮檔內項目名為來源檔名。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z')。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject)，目標所在資料夾不存在時會自動建立。
+     * 壓縮檔內項目名為來源檔名。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入壓縮來源檔案位置字串
      * @param {String} fpTar 輸入壓縮目標檔案位置字串
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {Integer} [opt.level=1] 輸入壓縮程度整數，範圍為0至9，0為不壓縮而9為最高壓縮，範圍外或非整數時reject且不變動既有目標，預設1為最快速壓縮
-     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {Integer} [opt.level=1] 輸入壓縮程度整數(數字字串亦可)，範圍為0至9，0為不壓縮而9為最高壓縮，未給(undefined、null)取預設，範圍外或非整數時reject固定字串'invalid opt.level: must be an integer from 0 to 9'且不變動既有目標，預設1為最快速壓縮
+     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，須為字串，未給(undefined、null)取''(不加密)，給了而非字串(數字、布林、物件等)時reject固定字串'invalid opt.pw: must be a string'且不變動既有目標，預設''
      * @returns {Promise} 回傳Promise，resolve為物件{state,msg7z}，state為完成資訊，msg7z為7z之輸出訊息(其中壓縮檔路徑為產出時之暫存位置)，reject為失敗資訊
      */
     async function zipFile(fpSrc, fpTar, opt = {}) {
 
         //check fpSrc
-        if (!fs.existsSync(fpSrc)) {
+        if (!fsExists(fpSrc)) {
             return Promise.reject('invalid path of source file')
         }
-        if (!fs.lstatSync(fpSrc).isFile()) {
+        if (!fsIsFile(fpSrc)) {
             return Promise.reject('path of source is not file')
         }
 
-        //default
-        let level = get(opt, 'level', 1)
-        let pw = get(opt, 'pw', '')
-
-        //check level
-        let errLevel = checkLevel(level)
-        if (errLevel !== '') {
-            return Promise.reject(new Error(errLevel))
+        //opt, 給了而無效即reject固定字串(先於任何副作用)
+        let o = readOpt('w-zip m7z.zipFile', opt, { level: 1 })
+        if (o.error !== '') {
+            return Promise.reject(o.error)
         }
+        let { level, pw } = o
 
         //r, 於目標同層暫存產出, 成功後才取代目標, 失敗時不變動既有目標
         let error = null
-        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw))
+        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw), 'file')
             .catch((err) => {
                 error = err
             })
@@ -211,39 +223,36 @@ function m7z() {
     /**
      * 壓縮資料夾
      *
-     * 壓縮檔內以來源資料夾名稱為根目錄，含全部子資料夾與檔案，空資料夾亦保留，目標位於來源資料夾內時不含目標本身。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z')。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject)，目標所在資料夾不存在時會自動建立。
+     * 壓縮檔內以來源資料夾名稱為根目錄，含全部子資料夾與檔案，空資料夾亦保留，目標位於來源資料夾內時不含目標本身。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入壓縮來源資料夾位置字串
      * @param {String} fpTar 輸入壓縮目標檔案位置字串
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {Integer} [opt.level=1] 輸入壓縮程度整數，範圍為0至9，0為不壓縮而9為最高壓縮，範圍外或非整數時reject且不變動既有目標，預設1為最快速壓縮
-     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {Integer} [opt.level=1] 輸入壓縮程度整數(數字字串亦可)，範圍為0至9，0為不壓縮而9為最高壓縮，未給(undefined、null)取預設，範圍外或非整數時reject固定字串'invalid opt.level: must be an integer from 0 to 9'且不變動既有目標，預設1為最快速壓縮
+     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，須為字串，未給(undefined、null)取''(不加密)，給了而非字串(數字、布林、物件等)時reject固定字串'invalid opt.pw: must be a string'且不變動既有目標，預設''
      * @returns {Promise} 回傳Promise，resolve為物件{state,msg7z}，state為完成資訊，msg7z為7z之輸出訊息(其中壓縮檔路徑為產出時之暫存位置)，reject為失敗資訊
      */
     async function zipFolder(fpSrc, fpTar, opt = {}) {
 
         //check
-        if (!fs.existsSync(fpSrc)) {
+        if (!fsExists(fpSrc)) {
             return Promise.reject('invalid path of source file')
         }
-        if (!fs.lstatSync(fpSrc).isDirectory()) {
+        if (!fsIsFolder(fpSrc)) {
             return Promise.reject('path of source is not folder')
         }
 
-        //default
-        let level = get(opt, 'level', 1)
-        let pw = get(opt, 'pw', '')
-
-        //check level
-        let errLevel = checkLevel(level)
-        if (errLevel !== '') {
-            return Promise.reject(new Error(errLevel))
+        //opt, 給了而無效即reject固定字串(先於任何副作用)
+        let o = readOpt('w-zip m7z.zipFolder', opt, { level: 1 })
+        if (o.error !== '') {
+            return Promise.reject(o.error)
         }
+        let { level, pw } = o
 
         //r, 於目標同層暫存產出, 成功後才取代目標, 失敗時不變動既有目標
         let error = null
-        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw, getExcludes(fpSrc, fpTar, fpOut)))
+        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw, getExcludes(fpSrc, fpTar, fpOut)), 'file')
             .catch((err) => {
                 error = err
             })
@@ -263,27 +272,31 @@ function m7z() {
     /**
      * 解壓縮檔案至資料夾
      *
-     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。以非互動方式執行7z：加密檔未給密碼或密碼錯誤時reject，同名項目以最後一筆為準。項目路徑含'..'者由7z去除後解壓於目標資料夾內。
+     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。以非互動方式執行7z：加密檔未給密碼或密碼錯誤時reject，同名項目以最後一筆為準。項目路徑含'..'者由7z去除後解壓於目標資料夾內。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入解壓縮來源檔案位置字串
      * @param {String} fpTar 輸入解壓縮目標資料夾位置字串
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，須為字串，未給(undefined、null)取''(未給密碼)，給了而非字串(數字、布林、物件等)時reject固定字串'invalid opt.pw: must be a string'且不變動既有目標，預設''
      * @returns {Promise} 回傳Promise，resolve為物件{state,msg7z}，state為完成資訊，msg7z為7z之輸出訊息，reject為失敗資訊
      */
     async function unzip(fpSrc, fpTar, opt = {}) {
 
         //check
-        if (!fs.existsSync(fpSrc)) {
+        if (!fsExists(fpSrc)) {
             return Promise.reject('invalid path of source file')
         }
-        if (!fs.lstatSync(fpSrc).isFile()) {
+        if (!fsIsFile(fpSrc)) {
             return Promise.reject('path of source is not file')
         }
 
-        //default
-        let pw = get(opt, 'pw', '')
+        //opt, 給了而無效即reject固定字串(先於任何副作用)
+        let o = readOpt('w-zip m7z.unzip', opt)
+        if (o.error !== '') {
+            return Promise.reject(o.error)
+        }
+        let { pw } = o
 
         //r, 於目標同層暫存資料夾解壓, 成功後才取代目標, 失敗時不變動既有目標
         let error = null
@@ -303,7 +316,7 @@ function m7z() {
             ]
 
             return execProcess(prog, arg)
-        })
+        }, 'folder')
             .catch((err) => {
                 error = err.toString()
             })

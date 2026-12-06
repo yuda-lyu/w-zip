@@ -170,6 +170,33 @@ function sha(fp) {
 }
 
 
+//snapOf, 遞迴取資料夾快照(相對路徑 → 檔案sha256、'dir'或'link'), 不跟進連結, 資料夾不存在回傳null; 供斷言「完全未被變動」
+function snapOf(dir) {
+    if (!fs.existsSync(dir)) {
+        return null
+    }
+    let r = {}
+    let walk = (d, rel) => {
+        for (let x of fs.readdirSync(d, { withFileTypes: true })) {
+            let p = path.join(d, x.name)
+            let k = `${rel}${x.name}`
+            if (x.isSymbolicLink()) {
+                r[k] = 'link'
+            }
+            else if (x.isDirectory()) {
+                r[k] = 'dir'
+                walk(p, `${k}/`)
+            }
+            else {
+                r[k] = sha(p)
+            }
+        }
+    }
+    walk(dir, '')
+    return r
+}
+
+
 //assertSameTree, 斷言兩資料夾之樹狀結構與每個檔案內容皆相同
 function assertSameTree(dirExp, dirAct) {
     let te = treeOf(dirExp)
@@ -399,6 +426,7 @@ export {
     errMsg,
     treeOf,
     sha,
+    snapOf,
     assertSameTree,
     mb,
     writeRandomFile,

@@ -378,10 +378,13 @@ describe('zipRead', function() {
             assert.strict.equal(await wz.mZip.readEntry(view, 'file1(中文).txt'), fs.readFileSync(fpSrcTxt, 'utf8'))
         })
 
-        it('P04g opt.pw非字串時reject', async function() {
-            for (let p of [123, true, null, {}]) {
-                assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipTxt, 'file1(中文).txt', { pw: p })), 'invalid opt.pw')
+        //規格: 輸入參數之檢測機制K3(決定是否加密之opt.pw給了而非字串即拒絕, undefined與null為未給)、K9(訊息不回顯值)、V16(參數檢測類一律reject固定字串); 原為reject字串'invalid opt.pw'且null亦拒, 改為固定訊息, null取預設
+        it('P04g opt.pw非字串時reject, null為未給', async function() {
+            for (let p of [123, true, {}, 0, false]) {
+                let err = await getRejection(wz.mZip.readEntry(fpZipTxt, 'file1(中文).txt', { pw: p }))
+                assert.strict.equal(err, 'invalid opt.pw: must be a string')
             }
+            assert.strict.equal(await wz.mZip.readEntry(fpZipTxt, 'file1(中文).txt', { pw: null }), fs.readFileSync(fpSrcTxt, 'utf8'))
         })
 
         it('P06b 同名項目取中央目錄最後一筆', async function() {
@@ -432,10 +435,13 @@ describe('zipRead', function() {
             }
         })
 
-        it('P04e 無效opt.type時reject', async function() {
-            for (let type of ['buffer', null, 1]) {
-                assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipTxt, 'file1(中文).txt', { type })), 'invalid opt.type')
+        //規格: 同上(決定回傳型態之opt.type給了而無效即拒絕, undefined與null為未給取'text'); 原為reject字串'invalid opt.type'且null亦拒
+        it('P04e 無效opt.type時reject, null為未給', async function() {
+            for (let type of ['buffer', 1, 'TEXT', '', false]) {
+                let err = await getRejection(wz.mZip.readEntry(fpZipTxt, 'file1(中文).txt', { type }))
+                assert.strict.equal(err, `invalid opt.type: must be 'text' or 'u8'`)
             }
+            assert.strict.equal(typeof await wz.mZip.readEntry(fpZipTxt, 'file1(中文).txt', { type: null }), 'string')
         })
 
         it('P04f 含不安全路徑之壓縮檔整個reject', async function() {

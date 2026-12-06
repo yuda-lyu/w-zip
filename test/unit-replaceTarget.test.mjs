@@ -5,7 +5,7 @@ import { execFileSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { getTargetError, isSameOrInside } from '../src/replaceTarget.mjs'
 import wz from '../src/WZip.mjs'
-import { has7z, treeOf, getRejection, errMsg } from './tools/helpers.mjs'
+import { has7z, treeOf, getRejection } from './tools/helpers.mjs'
 
 
 describe('replaceTarget', function() {
@@ -311,7 +311,7 @@ describe('replaceTarget', function() {
 
     describe('含NUL之路徑', function() {
 
-        //規格: 公開函數於NUL路徑一律reject: 來源者為'invalid path of source file', 目標者為Node之ERR_INVALID_ARG_VALUE
+        //規格: 公開函數於NUL路徑一律reject: 來源者為'invalid path of source file', 目標者為'invalid fpTar'(以wsemi之chkPath判定, 先於建立上層資料夾; 原為建立上層資料夾後才由Node之ERR_INVALID_ARG_VALUE拒絕)
         it('RT17 mZip與m7z之來源或目標含NUL時reject', async function() {
             this.timeout(20000)
             let fd = path.join(fdRt, 'nul')
@@ -331,8 +331,7 @@ describe('replaceTarget', function() {
             ]
             for (let [label, funSrc, funTar] of rows) {
                 assert.strict.equal(await getRejection(funSrc()), 'invalid path of source file', `${label} 來源`)
-                let e = await getRejection(funTar())
-                assert.ok(/ERR_INVALID_ARG_VALUE/.test(`${e && e.code} ${errMsg(e)}`), `${label} 目標: ${errMsg(e)}`)
+                assert.strict.equal(await getRejection(funTar()), 'invalid fpTar', `${label} 目標`)
             }
         })
 
@@ -372,6 +371,14 @@ describe('replaceTarget', function() {
             assert.strict.equal(r.srcInTar.deny.result, '')
         })
 
+        //規格: R10「路徑是否位於基準夾內(含基準夾本身)一律經wsemi之isPathInside」(opt.includeSelf為true含同一路徑), 同一路徑亦不另以path.relative判定
+        it('RT22 同一路徑之判定經isPathInside之opt.includeSelf', function() {
+            assert.ok(r.srcIsTar.real.calls.some((c) => c[0] === r.fdTar && c[1] === r.fdTar && c[2] && c[2].includeSelf === true), JSON.stringify(r.srcIsTar.real.calls))
+            assert.ok(r.cwdInTar.real.calls.every((c) => c[2] && c[2].includeSelf === true), JSON.stringify(r.cwdInTar.real.calls))
+            assert.strict.equal(r.srcIsTar.real.result, 'unsafe fpTar')
+            assert.strict.equal(r.srcIsTar.deny.result, '') //替身一律回false時, 同一路徑之判定隨之改變(證明不存在另一條判定路徑)
+        })
+
         it('RT20 mZip.zipFolder之暫存排除經isPathInside', function() {
             let fpItem = path.resolve(fdW, 'src', 'a.txt')
             let ok = r.zipTemps.calls.some(([base, p]) => /\.wzip-tmp-[^\\/]+$/.test(base) && p === fpItem)
@@ -384,6 +391,56 @@ describe('replaceTarget', function() {
             }
             let src7 = path.resolve(fdW, 'src7')
             assert.ok(has(r.excl7z.calls, src7, path.join(src7, 'out.7z')), JSON.stringify(r.excl7z.calls))
+        })
+
+    })
+
+    describe('刪除接線(Z4)', function() {
+
+        //規格: R5「取代目標時之刪除(備份與暫存)一律經wsemi之fsDeleteFileSafe(檔案)、fsDeleteFolderSafe(資料夾), 並以chkFsResult檢查結果」; 刪除失敗不使已完成之取代變為失敗
+        let r = null
+        let fdW = path.join(fdRt, 'wiringDel')
+
+        before(function() {
+            this.timeout(30000)
+            fs.mkdirSync(path.join(fdW, 'src'), { recursive: true })
+            fs.writeFileSync(path.join(fdW, 'src', 'a.txt'), 'x')
+            let script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'wiringFsSafe.mjs')
+            let out = execFileSync(process.execPath, [script, fdW], { encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+            r = JSON.parse(out.trim().split('\n').pop())
+        })
+
+        //has, 事件列是否含種類t且路徑符合re之項目, 且其後緊接檢查結果之事件(ok為期望值)
+        let hasDel = (ev, t, re, ok) => ev.some((e, i) => e.t === t && re.test(e.p) && ev[i + 1] && ev[i + 1].t === 'chk' && ev[i + 1].ok === ok)
+
+        it('RT23 壓縮取代既有檔案: 備份經fsDeleteFileSafe、暫存經fsDeleteFolderSafe, 皆檢查結果', function() {
+            assert.ok(r.zipOk.result.startsWith('done: '))
+            assert.strict.equal(r.zipOk.head, 'PK')
+            assert.ok(hasDel(r.zipOk.ev, 'file', /\.wzip-old-[^\\/]+$/, true), JSON.stringify(r.zipOk.ev))
+            assert.ok(hasDel(r.zipOk.ev, 'folder', /\.wzip-tmp-[^\\/]+$/, true), JSON.stringify(r.zipOk.ev))
+            assert.ok(!r.zipOk.ev.some((e) => e.t === 'folder' && /\.wzip-old-/.test(e.p)), '檔案之備份不得以資料夾刪除函數處理')
+            assert.strict.deepEqual(r.zipOk.left, [])
+        })
+
+        it('RT24 解壓取代既有資料夾: 備份與暫存皆經fsDeleteFolderSafe, 皆檢查結果', function() {
+            assert.ok(r.unzipOk.result.startsWith('done: '))
+            assert.strict.deepEqual(r.unzipOk.tree, ['a.txt']) //既有資料夾整個取代, 原內容(keep.txt)不保留
+            assert.ok(hasDel(r.unzipOk.ev, 'folder', /\.wzip-old-[^\\/]+$/, true), JSON.stringify(r.unzipOk.ev))
+            assert.ok(hasDel(r.unzipOk.ev, 'folder', /\.wzip-tmp-[^\\/]+$/, true), JSON.stringify(r.unzipOk.ev))
+            assert.ok(!r.unzipOk.ev.some((e) => e.t === 'file'), '資料夾不得以檔案刪除函數處理')
+            assert.strict.deepEqual(r.unzipOk.left, [])
+        })
+
+        it('RT25 刪除失敗(回傳error)時已完成之取代不受影響, 備份與暫存殘留於目標同層', function() {
+            assert.ok(r.zipFail.result.startsWith('done: '))
+            assert.strict.equal(r.zipFail.head, 'PK')
+            assert.ok(hasDel(r.zipFail.ev, 'file', /\.wzip-old-/, false), JSON.stringify(r.zipFail.ev))
+            assert.ok(hasDel(r.zipFail.ev, 'folder', /\.wzip-tmp-/, false), JSON.stringify(r.zipFail.ev))
+            assert.strict.equal(r.zipFail.leftOld, 1)
+            assert.strict.equal(r.zipFail.leftTmp, 1)
+            assert.ok(r.unzipFail.result.startsWith('done: '))
+            assert.ok(!r.unzipFail.tree.includes('keep.txt'))
+            assert.ok(hasDel(r.unzipFail.ev, 'folder', /\.wzip-old-/, false), JSON.stringify(r.unzipFail.ev))
         })
 
     })

@@ -14,12 +14,13 @@ let mocha = path.resolve('node_modules/mocha/bin/mocha.js')
 let timeoutMs = 30000
 let maxBytes = 200 * 1024 * 1024
 
-let core = `return path.relative(fd, p) === '' || isPathInside(fd, p)`
-let site1 = `    if (isSameOrInside(process.cwd(), fpTarAbs)) {\n        return 'unsafe fpTar'\n    }\n`
-let site2 = `    if (isSameOrInside(path.resolve(fpSrc), fpTarAbs)) {\n        return 'unsafe fpTar'\n    }\n`
-let site3 = `!Array.from(activeTemps).some((fdTemp) => isSameOrInside(p, fdTemp))`
-let site4 = `if (!isSameOrInside(fpTarAbs, fdSrc)) {`
-let sameTar = `path.relative(fpTarAbs, p) !== ''`
+let core = `return isPathInside(fd, p, { includeSelf: true })`
+let site1 = `        if (isSameOrInside(c, t)) {\n            return 'unsafe fpTar'\n        }\n`
+let site2 = `        if (isSameOrInside(s, t)) {\n            return 'unsafe fpTar'\n        }\n`
+let site3 = `!fdTempFrames.some((fdTemp) => isSameOrInside(p, fdTemp))`
+let site4 = `if (!isSameOrInside(landing, fdSrc)) {`
+let sameTar = `path.relative(fpTarFrame, p) !== ''`
+let frames = `[[fpTarAbs, fpSrcAbs, cwd], [realPathOf(fpTarAbs), realPathOf(fpSrcAbs), realPathOf(cwd)]]`
 let src7z = `path.resolve(fpSrc), //`
 let bnRoot = `let bn = path.basename(path.resolve(fpSrc))`
 let bnEmpty = `if (bn !== '') {`
@@ -33,32 +34,85 @@ let specs = {
     src7z: { files: ['unit-m7z.test.mjs'], grep: 'TG0[89]|MZ18' },
     zipName: { files: ['unit-mZip.test.mjs'], grep: 'ZF14|ZD02|ZD1[12]' },
     unz7z: { files: ['unit-m7z.test.mjs'], grep: 'MZ11|MZ19|MZ20' },
+    inCheck: { files: ['unit-inputCheck.test.mjs'], grep: '' },
+    tkind: { files: ['unit-targetKind.test.mjs'], grep: '' },
+    alias: { files: ['unit-pathAlias.test.mjs'], grep: '' },
+    land: { files: ['unit-m7z.test.mjs'], grep: 'MZ21' },
 }
 
 //mutants, 名稱 -> [檔名, 樣式, 取代文, 測試組(未給為rt)]
 let mutants = {
     'M1-回到前綴判定': ['replaceTarget.mjs', core, `let rel = path.relative(fd, p)\n    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))`],
-    'M2-拿掉同一路徑': ['replaceTarget.mjs', core, `return isPathInside(fd, p)`],
+    'M2-拿掉同一路徑(includeSelf)': ['replaceTarget.mjs', core, `return isPathInside(fd, p)`],
     'M3-拿掉isPathInside': ['replaceTarget.mjs', core, `return path.relative(fd, p) === ''`],
-    'M4-isPathInside引數對調': ['replaceTarget.mjs', core, `return path.relative(fd, p) === '' || isPathInside(p, fd)`],
+    'M4-isPathInside引數對調': ['replaceTarget.mjs', core, `return isPathInside(p, fd, { includeSelf: true })`],
     'M5-恆為內': ['replaceTarget.mjs', core, `return true`],
     'M6-站點1拿掉工作目錄檢查': ['replaceTarget.mjs', site1, ''],
     'M7-站點2拿掉來源檢查': ['replaceTarget.mjs', site2, ''],
-    'M8-站點1引數對調': ['replaceTarget.mjs', `isSameOrInside(process.cwd(), fpTarAbs)`, `isSameOrInside(fpTarAbs, process.cwd())`],
-    'M9-站點2引數對調': ['replaceTarget.mjs', `isSameOrInside(path.resolve(fpSrc), fpTarAbs)`, `isSameOrInside(fpTarAbs, path.resolve(fpSrc))`],
+    'M8-站點1引數對調': ['replaceTarget.mjs', `isSameOrInside(c, t)`, `isSameOrInside(t, c)`],
+    'M9-站點2引數對調': ['replaceTarget.mjs', `isSameOrInside(s, t)`, `isSameOrInside(t, s)`],
     'M10-站點3拿掉暫存排除': ['mZip.mjs', site3, `true`],
-    'M11-站點3引數對調': ['mZip.mjs', site3, `!Array.from(activeTemps).some((fdTemp) => isSameOrInside(fdTemp, p))`],
+    'M11-站點3引數對調': ['mZip.mjs', site3, `!fdTempFrames.some((fdTemp) => isSameOrInside(fdTemp, p))`],
     'M12-站點4不加排除參數': ['m7z.mjs', site4, `if (true) {`],
-    'M13-站點4引數對調': ['m7z.mjs', site4, `if (!isSameOrInside(fdSrc, fpTarAbs)) {`],
-    'M14-站點4排除條件反向': ['m7z.mjs', site4, `if (isSameOrInside(fpTarAbs, fdSrc)) {`],
+    'M13-站點4引數對調': ['m7z.mjs', site4, `if (!isSameOrInside(fdSrc, landing)) {`],
+    'M14-站點4排除條件反向': ['m7z.mjs', site4, `if (isSameOrInside(landing, fdSrc)) {`],
     'M15-改回自寫分段比對(行為同,僅接線可抓)': ['replaceTarget.mjs', core, `let rel = path.relative(fd, p)\n    return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))`],
-    'M16-既有目標回到字串比較': ['mZip.mjs', sameTar, `p !== fpTarAbs`, 'zipTar'],
+    'M23-isSameOrInside改回path.relative加isPathInside(行為同,僅接線可抓)': ['replaceTarget.mjs', core, `return path.relative(fd, p) === '' || isPathInside(fd, p)`],
+    'M16-既有目標回到字串比較(以未經實體路徑換算之目標)': ['mZip.mjs', sameTar, `p !== path.resolve(fpTar)`, 'zipTar'],
     'M17-拿掉既有目標排除': ['mZip.mjs', sameTar, `true`, 'zipTar'],
     'M18-交給7z之來源拿掉path.resolve': ['m7z.mjs', src7z, `fpSrc, //`, 'src7z'],
     'M19-資料夾根目錄名回到原字串': ['mZip.mjs', bnRoot, `let bn = path.basename(fpSrc)`, 'zipName'],
     'M20-根目錄來源仍加根目錄項': ['mZip.mjs', bnEmpty, `if (true) {`, 'zipName'],
     'M21-單檔項目名回到原字串': ['mZip.mjs', bnFile, `addFile(zipWriter, path.basename(fpSrc), fpSrc)`, 'zipName'],
     'M22-交給7z之壓縮檔路徑拿掉path.resolve': ['m7z.mjs', unz7z, `fpSrc,\n                '-o'`, 'unz7z'],
+
+    //高1(排程第951項): pw、level、type、filename、opt本身之檢測
+    'M24-pw嚴格讀取改寬鬆(無效取預設)': ['readOpt.mjs', `o.pw = rd.strict('pw', '', isstr, 'a string')`, `o.pw = rd('pw', '', isstr, 'a string', "''")`, 'inCheck'],
+    'M25-pw之null不轉空字串': ['readOpt.mjs', `o.pw = rd.strict('pw', '', isstr, 'a string')`, `o.pw = rd.read('pw') === undefined ? '' : rd.read('pw')`, 'inCheck'],
+    'M26-m7z.unzip不經readOpt直取opt.pw': ['m7z.mjs', `let o = readOpt('w-zip m7z.unzip', opt)\n        if (o.error !== '') {\n            return Promise.reject(o.error)\n        }\n        let { pw } = o`, `let pw = (opt && opt.pw) ?? ''`, 'inCheck'],
+    'M27-mZip.zipFolder不讀opt(固定預設)': ['mZip.mjs', `let o = readOpt('w-zip mZip.zipFolder', opt, { level: 9 })\n        if (o.error !== '') {\n            return Promise.reject(o.error)\n        }\n        let { level, pw } = o`, `let level = 9\n        let pw = ''`, 'inCheck'],
+    'M28-level嚴格讀取改寬鬆': ['readOpt.mjs', `rd.strictInt('level', spec.level, { min: 0, max: 9 }, 'an integer from 0 to 9')`, `rd.int('level', spec.level, { min: 0, max: 9 }, 'an integer from 0 to 9')`, 'inCheck'],
+    'M29-level不限0至9': ['readOpt.mjs', `{ min: 0, max: 9 }, 'an integer from 0 to 9')\n        }\n        if (spec.type`, `{}, 'an integer from 0 to 9')\n        }\n        if (spec.type`, 'inCheck'],
+    'M30-type嚴格讀取改寬鬆': ['readOpt.mjs', `o.type = rd.strict('type', spec.type, (v) => v === 'text' || v === 'u8', '\\'text\\' or \\'u8\\'')`, `o.type = rd('type', spec.type, (v) => v === 'text' || v === 'u8', '\\'text\\' or \\'u8\\'', '\\'text\\'')`, 'inCheck'],
+    'M31-filename改為只判typeof': ['mZip.mjs', `if (!isestr(filename)) {`, `if (typeof filename !== 'string') {`, 'inCheck'],
+    'M32-checkSrc之Uint8Array回到instanceof': ['mZip.mjs', `if (isu8arr(src)) {\n            return ''\n        }`, `if (src instanceof Uint8Array) {\n            return ''\n        }`, 'inCheck'],
+    'M33-checkSrc之存在判定回到existsSync': ['mZip.mjs', `if (!fsExists(src)) {`, `if (!fs.existsSync(src)) {`, 'inCheck'],
+
+    //高2、中2(排程第951項): 目標種類與7z補名後之實際落點
+    'M34-入口拿掉目標種類檢查': ['replaceTarget.mjs', `    let errKind = getKindError(fpTar, kind)\n    if (errKind !== '') {\n        return Promise.reject(errKind)\n    }\n`, `    let errKind = ''\n`, 'tkind'],
+    'M35-落點拿掉種類檢查': ['replaceTarget.mjs', `        errKind = getKindError(fpFinal, kind)\n        if (errKind !== '') {\n            throw errKind\n        }\n`, ``, 'tkind'],
+    'M36-落點拿掉位置檢查': ['replaceTarget.mjs', `        errTar = getTargetError(fpFinal, fpSrc)\n        if (errTar !== '') {\n            throw errTar\n        }\n`, ``, 'tkind'],
+    'M37-實體資料夾不認(解壓目標資料夾亦被拒)': ['replaceTarget.mjs', `    if (fsIsFolder(fp)) {\n        return 'folder'\n    }\n`, ``, 'tkind'],
+    'M38-解壓目標為檔案時放行': ['replaceTarget.mjs', `if (k === 'none' || k === kind) {`, `if (k === 'none' || k === kind || k === 'file') {`, 'tkind'],
+    'M39-連結視為不存在': ['replaceTarget.mjs', `    return 'other'\n}`, `    return 'none'\n}`, 'tkind'],
+    'M40-目標含NUL回到typeof判定': ['replaceTarget.mjs', `if (chkPath(fpTar, 'fpTar') !== '') {`, `if (typeof fpTar !== 'string' || fpTar === '') {`, 'tkind'],
+    'M41-備份刪除一律以資料夾函數': ['replaceTarget.mjs', `removeQuiet(fpOld, isFolder)`, `removeQuiet(fpOld, true)`],
+    'M42-刪除不檢查結果': ['replaceTarget.mjs', `chkFsResult(isFolder ? fsDeleteFolderSafe(p) : fsDeleteFileSafe(p), 'failed to remove')`, `isFolder ? fsDeleteFolderSafe(p) : fsDeleteFileSafe(p)`],
+    'M43-暫存不清除': ['replaceTarget.mjs', `    finally {\n        removeQuiet(fdTemp, true)\n    }`, `    finally {\n    }`, 'tkind'],
+
+    //別名繞過(排程第951項②續):來源與目標之位置判定以實體路徑為準
+    'M44-位置判定只有字面路徑': ['replaceTarget.mjs', frames, `[[fpTarAbs, fpSrcAbs, cwd]]`, 'alias'],
+    'M45-realPathOf不向上找既存上層': ['replaceTarget.mjs', `        catch (err) {\n            let parent = path.dirname(cur)\n            if (parent === cur) {\n                break\n            }\n            rest.push(path.basename(cur))\n            cur = parent\n        }`, `        catch (err) {\n            break\n        }`, 'alias'],
+    'M46-inFrame不換算為來源之字面寫法': ['replaceTarget.mjs', `        return path.join(rootAbs, path.relative(rootReal, pReal))`, `        return pAbs`, 'alias'],
+    'M47-來源不取實體路徑': ['replaceTarget.mjs', `realPathOf(fpSrcAbs)`, `fpSrcAbs`, 'alias'],
+    'M48-工作目錄不取實體路徑': ['replaceTarget.mjs', `realPathOf(cwd)`, `cwd`, 'alias'],
+    'M49-目標不取實體路徑': ['replaceTarget.mjs', `realPathOf(fpTarAbs)`, `fpTarAbs`, 'alias'],
+
+    //7z補名後之落點(排除樣式須涵蓋實際落點)
+    'M50-落點不補.7z': ['m7z.mjs', `            base += '.7z'`, `            base += ''`, 'land'],
+    'M51-排除樣式以目標而非落點組成(回到舊寫法)': ['m7z.mjs', `let landing = inFrame(getLanding(path.resolve(fpTar)), fdSrc)`, `let landing = inFrame(path.resolve(fpTar), fdSrc)`, 'land'],
+    'M52-落點不去除Windows尾端點': ['m7z.mjs', `            base = base.replace(/[. ]+$/, '')`, `            base = base`, 'land'],
+    'M53-落點一律補.7z': ['m7z.mjs', `        if (!base.includes('.')) {`, `        if (true) {`, 'land'],
+
+    //參數檢測類一律reject固定字串(V16)
+    'M54-readOpt回傳Error物件': ['readOpt.mjs', `o.error = msg.startsWith('invalid opt') ? msg : 'invalid opt'`, `o.error = new Error(msg)`, 'inCheck'],
+    'M55-mZip.zipFile以Error reject': ['mZip.mjs', `let o = readOpt('w-zip mZip.zipFile', opt, { level: 9 })\n        if (o.error !== '') {\n            return Promise.reject(o.error)`, `let o = readOpt('w-zip mZip.zipFile', opt, { level: 9 })\n        if (o.error !== '') {\n            return Promise.reject(new Error(o.error))`, 'inCheck'],
+    'M56-m7z.unzip以Error reject': ['m7z.mjs', `let o = readOpt('w-zip m7z.unzip', opt)\n        if (o.error !== '') {\n            return Promise.reject(o.error)`, `let o = readOpt('w-zip m7z.unzip', opt)\n        if (o.error !== '') {\n            return Promise.reject(new Error(o.error))`, 'inCheck'],
+    'M58-本機管理共用不換算為磁碟機形式': ['replaceTarget.mjs', `    return uncLocalToDrive(out)`, `    return out`, 'alias'],
+    'M59-管理共用不認127.0.0.1': ['replaceTarget.mjs', `host !== 'localhost' && host !== '127.0.0.1' && host`, `host !== 'localhost' && host`, 'alias'],
+    'M60-管理共用不認本機名稱': ['replaceTarget.mjs', `host !== '127.0.0.1' && host !== os.hostname().toLowerCase()`, `host !== '127.0.0.1'`, 'alias'],
+    'M61-管理共用不限本機(遠端主機亦換算)': ['replaceTarget.mjs', `if (host !== 'localhost' && host !== '127.0.0.1' && host !== os.hostname().toLowerCase()) {\n        return p\n    }`, ``, 'alias'],
+    'M57-mZip.readEntry以Error reject': ['mZip.mjs', `let o = readOpt('w-zip mZip.readEntry', opt, { type: 'text' })\n        if (o.error !== '') {\n            return Promise.reject(o.error)`, `let o = readOpt('w-zip mZip.readEntry', opt, { type: 'text' })\n        if (o.error !== '') {\n            return Promise.reject(new Error(o.error))`, 'inCheck'],
 }
 
 
@@ -139,7 +193,7 @@ function summary(r) {
     let passing = Number((r.text.match(/(\d+) passing/) || [])[1] || 0)
     let failing = Number((r.text.match(/(\d+) failing/) || [])[1] || 0)
     let pending = Number((r.text.match(/(\d+) pending/) || [])[1] || 0)
-    let ids = [...new Set([...r.text.matchAll(/^\s+\d+\) ((?:RT|TG|MZ|ZF|ZD)\d\d) /gm)].map((m) => m[1]))].sort()
+    let ids = [...new Set([...r.text.matchAll(/^\s+\d+\) ((?:RT|TG|MZ|ZF|ZD|IC|TK|PA)\d\d[a-z]?) /gm)].map((m) => m[1]))].sort()
     return { passing, failing, pending, ids }
 }
 

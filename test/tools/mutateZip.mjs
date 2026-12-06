@@ -10,7 +10,7 @@ process.chdir(path.resolve(import.meta.dirname, '../..'))
 
 let fdMut = './test/_tmp/mut'
 let src = fs.readFileSync('./src/mZip.mjs', 'utf8').replaceAll('\r\n', '\n') //工作目錄之src/mZip.mjs可能為CRLF
-src = src.replace(`from './checkLevel.mjs'`, `from '../../../src/checkLevel.mjs'`).replace(`from './replaceTarget.mjs'`, `from '../../../src/replaceTarget.mjs'`)
+src = src.replace(`from './readOpt.mjs'`, `from '../../../src/readOpt.mjs'`).replace(`from './replaceTarget.mjs'`, `from '../../../src/replaceTarget.mjs'`)
 
 let addFileBody = `        let err = null
         try {
@@ -56,7 +56,7 @@ let mutants = {
         [`createFileReader(fp, true)`, `createFileReader(fp, false)`],
     ],
     'M8-並發時不排除他方暫存': [
-        [`!Array.from(activeTemps).some((fdTemp) => isSameOrInside(p, fdTemp))`, `!isSameOrInside(p, path.dirname(fpOut))`],
+        [`!fdTempFrames.some((fdTemp) => isSameOrInside(p, fdTemp))`, `!isSameOrInside(p, inFrame(path.dirname(fpOut), fdSrcAbs))`],
     ],
     'M9-關閉錯誤蓋掉原始錯誤': [
         [addFileBody, `        try {\n            await zipWriter.add(name, fr.reader)\n        }\n        finally {\n            await fr.close()\n        }`],

@@ -2,11 +2,15 @@ import path from 'path'
 import fs from 'fs'
 import { Writable } from 'stream'
 import { configure, ZipWriter, ZipReader, Reader, Uint8ArrayReader, Uint8ArrayWriter, TextWriter } from '@zip.js/zip.js'
-import get from 'lodash-es/get.js'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
-import checkLevel from './checkLevel.mjs'
-import replaceTarget, { isSameOrInside } from './replaceTarget.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import isu8arr from 'wsemi/src/isu8arr.mjs'
+import readOpt from './readOpt.mjs'
+import replaceTarget, { isSameOrInside, inFrame } from './replaceTarget.mjs'
 
 
 //configure
@@ -131,35 +135,32 @@ function mZip() {
     /**
      * 壓縮檔案
      *
-     * 壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
+     * 壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入壓縮來源檔案位置字串
      * @param {String} fpTar 輸入壓縮目標檔案位置字串
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {Integer} [opt.level=9] 輸入壓縮程度整數，範圍為0至9，0為不壓縮而9為最高壓縮，範圍外或非整數時reject且不變動既有目標，預設9
-     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {Integer} [opt.level=9] 輸入壓縮程度整數(數字字串亦可)，範圍為0至9，0為不壓縮而9為最高壓縮，未給(undefined、null)取預設，範圍外或非整數時reject固定字串'invalid opt.level: must be an integer from 0 to 9'且不變動既有目標，預設9
+     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，須為字串，未給(undefined、null)取''(不加密)，給了而非字串(數字、布林、物件等)時reject固定字串'invalid opt.pw: must be a string'且不變動既有目標，預設''
      * @returns {Promise} 回傳Promise，resolve為成功資訊，reject為失敗資訊
      */
     async function zipFile(fpSrc, fpTar, opt = {}) {
 
         //check
-        if (!fs.existsSync(fpSrc)) {
+        if (!fsExists(fpSrc)) {
             return Promise.reject('invalid path of source file')
         }
-        if (!fs.lstatSync(fpSrc).isFile()) {
+        if (!fsIsFile(fpSrc)) {
             return Promise.reject('path of source is not file')
         }
 
-        //default
-        let level = get(opt, 'level', 9)
-        let pw = get(opt, 'pw', '')
-
-        //check level
-        let errLevel = checkLevel(level)
-        if (errLevel !== '') {
-            return Promise.reject(new Error(errLevel))
+        //opt, 給了而無效即reject固定字串(先於任何副作用)
+        let o = readOpt('w-zip mZip.zipFile', opt, { level: 9 })
+        if (o.error !== '') {
+            return Promise.reject(o.error)
         }
+        let { level, pw } = o
 
         try {
 
@@ -174,7 +175,7 @@ function mZip() {
 
                 })
 
-            })
+            }, 'file')
 
             return Promise.resolve('done: ' + fpTar)
         }
@@ -187,35 +188,32 @@ function mZip() {
     /**
      * 壓縮資料夾
      *
-     * 壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
+     * 壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入壓縮來源資料夾位置字串
      * @param {String} fpTar 輸入壓縮目標檔案位置字串
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {Integer} [opt.level=9] 輸入壓縮程度整數，範圍為0至9，0為不壓縮而9為最高壓縮，範圍外或非整數時reject且不變動既有目標，預設9
-     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {Integer} [opt.level=9] 輸入壓縮程度整數(數字字串亦可)，範圍為0至9，0為不壓縮而9為最高壓縮，未給(undefined、null)取預設，範圍外或非整數時reject固定字串'invalid opt.level: must be an integer from 0 to 9'且不變動既有目標，預設9
+     * @param {String} [opt.pw=''] 輸入壓縮密碼字串，須為字串，未給(undefined、null)取''(不加密)，給了而非字串(數字、布林、物件等)時reject固定字串'invalid opt.pw: must be a string'且不變動既有目標，預設''
      * @returns {Promise} 回傳Promise，resolve為成功資訊，reject為失敗資訊
      */
     async function zipFolder(fpSrc, fpTar, opt = {}) {
 
         //check
-        if (!fs.existsSync(fpSrc)) {
+        if (!fsExists(fpSrc)) {
             return Promise.reject('invalid path of source file')
         }
-        if (!fs.lstatSync(fpSrc).isDirectory()) {
+        if (!fsIsFolder(fpSrc)) {
             return Promise.reject('path of source is not folder')
         }
 
-        //default
-        let level = get(opt, 'level', 9)
-        let pw = get(opt, 'pw', '')
-
-        //check level
-        let errLevel = checkLevel(level)
-        if (errLevel !== '') {
-            return Promise.reject(new Error(errLevel))
+        //opt, 給了而無效即reject固定字串(先於任何副作用)
+        let o = readOpt('w-zip mZip.zipFolder', opt, { level: 9 })
+        if (o.error !== '') {
+            return Promise.reject(o.error)
         }
+        let { level, pw } = o
 
         try {
 
@@ -234,10 +232,13 @@ function mZip() {
                     }
 
                     //items, 遞迴列舉資料夾下全部檔案與子資料夾(不給opt.levelLimit即窮舉全部層級, 給levelLimit則只列至該層), 目標位於來源資料夾內時排除暫存資料夾(含同行程內並發之其他壓縮之暫存資料夾)與既有目標(與先刪除目標再壓縮之結果相同), 既有目標以同一路徑判定(path.relative為空字串, Windows下不分大小寫)
-                    let fpTarAbs = path.resolve(fpTar)
+                    //目標與暫存資料夾以來源之字面寫法表達(inFrame): 其實體路徑位於來源之實體路徑內時, 即使以連結等別名寫法給定亦能與列舉項目之路徑比對
+                    let fdSrcAbs = path.resolve(fpSrc)
+                    let fpTarFrame = inFrame(fpTar, fdSrcAbs)
+                    let fdTempFrames = Array.from(activeTemps).map((fdTemp) => inFrame(fdTemp, fdSrcAbs))
                     let items = fsTreeFolder(fpSrc).filter((item) => {
                         let p = path.resolve(item.path)
-                        return path.relative(fpTarAbs, p) !== '' && !Array.from(activeTemps).some((fdTemp) => isSameOrInside(p, fdTemp))
+                        return path.relative(fpTarFrame, p) !== '' && !fdTempFrames.some((fdTemp) => isSameOrInside(p, fdTemp))
                     })
 
                     //add
@@ -264,7 +265,7 @@ function mZip() {
 
                 })
 
-            })
+            }, 'file')
 
             return Promise.resolve('done: ' + fpTar)
         }
@@ -277,27 +278,31 @@ function mZip() {
     /**
      * 解壓縮檔案至資料夾
      *
-     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。同名項目依序寫出，以最後一筆為準。
+     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。同名項目依序寫出，以最後一筆為準。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入解壓縮來源檔案位置字串
      * @param {String} fpTar 輸入解壓縮目標資料夾位置字串
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，須為字串，未給(undefined、null)取''(未給密碼)，給了而非字串(數字、布林、物件等)時reject固定字串'invalid opt.pw: must be a string'且不變動既有目標，預設''
      * @returns {Promise} 回傳Promise，resolve為成功資訊，reject為失敗資訊
      */
     async function unzip(fpSrc, fpTar, opt = {}) {
 
         //check
-        if (!fs.existsSync(fpSrc)) {
+        if (!fsExists(fpSrc)) {
             return Promise.reject('invalid path of source file')
         }
-        if (!fs.lstatSync(fpSrc).isFile()) {
+        if (!fsIsFile(fpSrc)) {
             return Promise.reject('path of source is not file')
         }
 
-        //default
-        let pw = get(opt, 'pw', '')
+        //opt, 給了而無效即reject固定字串(先於任何副作用)
+        let o = readOpt('w-zip mZip.unzip', opt)
+        if (o.error !== '') {
+            return Promise.reject(o.error)
+        }
+        let { pw } = o
 
         try {
 
@@ -354,7 +359,7 @@ function mZip() {
                 //close
                 await zipReader.close()
 
-            })
+            }, 'folder')
 
             return Promise.resolve('done: ' + getFileName(fpTar))
         }
@@ -367,8 +372,8 @@ function mZip() {
     //checkSrc, 檢查不解壓讀取之來源, 可為檔案位置字串或Buffer、Uint8Array, 有誤回傳錯誤訊息字串, 無誤回傳空字串
     function checkSrc(src) {
 
-        //Uint8Array, Buffer亦為Uint8Array
-        if (src instanceof Uint8Array) {
+        //Uint8Array, Buffer亦為Uint8Array(isu8arr以內部槽判定, 跨realm之Uint8Array亦收, 偽造Symbol.toStringTag之物件不收)
+        if (isu8arr(src)) {
             return ''
         }
 
@@ -376,10 +381,10 @@ function mZip() {
         if (typeof src !== 'string') {
             return 'invalid src'
         }
-        if (!fs.existsSync(src)) {
+        if (!fsExists(src)) {
             return 'invalid path of source file'
         }
-        if (!fs.lstatSync(src).isFile()) {
+        if (!fsIsFile(src)) {
             return 'path of source is not file'
         }
 
@@ -523,7 +528,7 @@ function mZip() {
         //reader
         let fileReader = null
         let reader
-        if (src instanceof Uint8Array) {
+        if (isu8arr(src)) {
             reader = new Uint8ArrayReader(src)
         }
         else {
@@ -606,9 +611,9 @@ function mZip() {
      * @memberof mZip
      * @param {String|Buffer|Uint8Array} src 輸入壓縮檔案位置字串，或壓縮檔內容之Buffer、Uint8Array，給予檔案位置時只讀取中央目錄與該項目而不載入整個檔案
      * @param {String} filename 輸入項目路徑字串，須與listEntries回傳之filename完全相同(以'/'分隔且區分大小寫)，若有同名項目則取最後一筆
-     * @param {Object} [opt={}] 輸入設定物件，預設{}
-     * @param {String} [opt.type='text'] 輸入回傳資料型態字串，可選'text'為UTF-8解碼之字串(去除BOM)、'u8'為Uint8Array，非UTF-8之文字內容請用'u8'自行解碼，預設'text'
-     * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，預設''
+     * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
+     * @param {String} [opt.type='text'] 輸入回傳資料型態字串，可選'text'為UTF-8解碼之字串(去除BOM)、'u8'為Uint8Array，非UTF-8之文字內容請用'u8'自行解碼，未給(undefined、null)取預設，給了而非'text'與'u8'時reject固定字串"invalid opt.type: must be 'text' or 'u8'"，預設'text'
+     * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，須為字串，未給(undefined、null)取''(未給密碼)，給了而非字串(數字、布林、物件等)時reject，預設''
      * @returns {Promise} 回傳Promise，resolve為項目內容之字串或Uint8Array，reject為失敗資訊，找不到項目或項目為資料夾時亦為reject
      */
     async function readEntry(src, filename, opt = {}) {
@@ -618,23 +623,16 @@ function mZip() {
         if (errSrc !== '') {
             return Promise.reject(errSrc)
         }
-        if (typeof filename !== 'string' || filename === '') {
+        if (!isestr(filename)) {
             return Promise.reject('invalid filename')
         }
 
-        //default
-        let type = get(opt, 'type', 'text')
-        let pw = get(opt, 'pw', '')
-
-        //check type
-        if (type !== 'text' && type !== 'u8') {
-            return Promise.reject('invalid opt.type')
+        //opt, 給了而無效即reject固定字串
+        let o = readOpt('w-zip mZip.readEntry', opt, { type: 'text' })
+        if (o.error !== '') {
+            return Promise.reject(o.error)
         }
-
-        //check pw
-        if (typeof pw !== 'string') {
-            return Promise.reject('invalid opt.pw')
-        }
+        let { type, pw } = o
 
         try {
 

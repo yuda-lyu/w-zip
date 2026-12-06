@@ -1,6 +1,6 @@
 {
   "name": "w-zip",
-  "version": "1.0.100",
+  "version": "1.0.101",
   "main": "dist/w-zip.umd.js",
   "dependencies": {
     "@zip.js/zip.js": "^2.25.0",

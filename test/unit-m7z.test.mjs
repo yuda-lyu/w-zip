@@ -401,7 +401,7 @@ describe('m7z', function() {
             //規格: JSDoc opt.level「範圍為0至9」, 範圍外或非整數須reject(訊息同mZip)
             it('MZ05b level超出0至9或非整數時reject', async function() {
                 for (let level of [-1, 10, 'abc', 5.5]) {
-                    assert.match(errMsg(await getRejection(wz.m7z.zipFile(fpTxt, `${fdTmp}/mz05b.7z`, { level }))), /Invalid level/, String(level))
+                    assert.match(errMsg(await getRejection(wz.m7z.zipFile(fpTxt, `${fdTmp}/mz05b.7z`, { level }))), /^invalid opt\.level: must be an integer from 0 to 9$/, String(level))
                 }
             })
 
@@ -410,7 +410,7 @@ describe('m7z', function() {
                 for (let fun of [(t) => wz.m7z.zipFile(fpTxt, t, { level: 10 }), (t) => wz.m7z.zipFolder(fdSrc, t, { level: 10 })]) {
                     let fp = `${fdTmp}/mz15.7z`
                     fs.writeFileSync(fp, 'existing')
-                    assert.match(errMsg(await getRejection(fun(fp))), /Invalid level/)
+                    assert.match(errMsg(await getRejection(fun(fp))), /^invalid opt\.level: must be an integer from 0 to 9$/)
                     assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'existing')
                 }
             })
@@ -446,6 +446,24 @@ describe('m7z', function() {
                 fs.writeFileSync(`${fdTmp}/mz08Out/unrelated.txt`, 'x')
                 await wz.m7z.unzip(`${fdTmp}/mz08.7z`, `${fdTmp}/mz08Out`)
                 assert.strict.deepEqual(treeOf(`${fdTmp}/mz08Out`), ['a.txt'])
+            })
+
+            //規格: JSDoc「目標位於來源資料夾內時不含目標本身」; 目標無副檔名時7z自動補'.7z', 排除樣式須涵蓋補名後之實際落點(修前: 第二個壓縮檔含舊壓縮檔src/out.7z)
+            it('MZ21 目標無副檔名且位於來源內時連跑兩次, 第二個壓縮檔不含舊壓縮檔', async function() {
+                let fd = `${fdTmp}/mz21`
+                fs.mkdirSync(`${fd}/src/sub`, { recursive: true })
+                fs.writeFileSync(`${fd}/src/f.txt`, 'f')
+                fs.writeFileSync(`${fd}/src/sub/g.txt`, 'g')
+                let exp = ['src/', 'src/f.txt', 'src/sub/', 'src/sub/g.txt']
+                for (let [label, tar, landing] of [['無副檔名', `${fd}/src/out`, `${fd}/src/out.7z`], ['副檔名.zip', `${fd}/src/z.zip`, `${fd}/src/z.zip`], ['含點之無效副檔名', `${fd}/src/v1.2`, `${fd}/src/v1.2`], ['點開頭', `${fd}/src/.dot`, `${fd}/src/.dot`], ['尾端點(Windows去除)', `${fd}/src/dot.`, `${fd}/src/dot`]]) {
+                    await wz.m7z.zipFolder(`${fd}/src`, tar)
+                    await wz.m7z.zipFolder(`${fd}/src`, tar)
+                    let out = `${fd}/out_${path.basename(landing).replace(/[^a-z0-9]/gi, '_')}`
+                    await wz.m7z.unzip(landing, out)
+                    assert.strict.deepEqual(treeOf(`${out}`), exp, label)
+                    fs.rmSync(landing, { force: true })
+                }
+                assert.strict.deepEqual(fs.readdirSync(`${fd}/src`).sort(), ['f.txt', 'sub'])
             })
 
             //規格: 目標上層資料夾不存在時自動建立

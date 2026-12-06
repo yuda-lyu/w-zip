@@ -23,7 +23,7 @@ registerHooks({
         }
         let source = `import real from ${JSON.stringify(urlReal)}
 export default function isPathInside(fdBase, fp, opt) {
-    globalThis.__wzipCalls.push([fdBase, fp])
+    globalThis.__wzipCalls.push([fdBase, fp, opt])
     return globalThis.__wzipDeny ? false : real(fdBase, fp, opt)
 }`
         return { format: 'module', source, shortCircuit: true }
@@ -63,6 +63,9 @@ process.chdir(cwd0)
 
 //site2, 來源位於目標內
 r.srcInTar = run(() => getTargetError(fdTar, path.join(fdTar, 'a.txt')))
+
+//site2b, 來源即目標(同一路徑之判定亦經isPathInside之opt.includeSelf, 不另以path.relative判定)
+r.srcIsTar = run(() => getTargetError(fdTar, fdTar))
 
 //site3, mZip.zipFolder排除暫存資料夾
 let fdSrc = path.resolve(fdRoot, 'src')

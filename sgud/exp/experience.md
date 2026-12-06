@@ -45,3 +45,25 @@
 - 單檔 > 2 GiB:舊版 `fs.readFileSync` 直接 `ERR_FS_FILE_TOO_LARGE`,新版可處理;選用測試 ED04(`WZIP_TEST_BIG=1`)暫用約 2.1 GB 磁碟.
 - 變異驗證:`WZIP_MOD=<變異版路徑>` 可使 `unit-zipStream.test.mjs` 改測任一 mZip 模組(舊版 `test/tools/mZipV1047.mjs` 亦可,用以示範修前紅);變異版之產生與彙整用 `node test/tools/mutateZip.mjs`.mocha 須帶 `--exit`:變異 M4(不 destroy)會使寫入串流永不關閉,mocha 因而不結束.
 - Bash 工具之工作目錄會持續:曾於一次指令中 `cd` 出去,之後所有相對路徑(`./test/_tmp`、eslint 之 babel 設定)都指錯地方.補救是腳本內 `process.chdir(import.meta.dirname/..)`、`quiet-run --cwd <repo根>`,不再 `cd` 回來.
+
+## 5. 取代目標之種類、7z 補名落點與 opt 檢測(2026-12-06,排程第 951 項)
+
+- **修前實測**(`replaceTarget` 不看目標種類):`mZip.zipFile(a.txt, 非空資料夾)` 回成功,資料夾與內容整個被刪、原處成為壓縮檔;`m7z.zipFolder(x/data.7z/srcdir, x/data)` 時 7z 補名為 `x/data.7z`,該資料夾整個被當既有目標備份後刪除,來源隨之消失.`m7z` 之 `pw: null/false/123` 組成 `-pnull/-pfalse/-p123`,壓縮檔被以該文字加密;`m7z.unzip(pw: null)` 可開以字串 `null` 加密之檔;`mZip` 之 `null/false/0` 靜默不加密、數字密碼由 zip.js 於寫出中途才拒(`Invalid password (password must be a string…)`).
+- **種類判定一律 `fsExists`(lstat)＋`fsIsFile`＋`fsIsFolder`**:連結(含指向資料夾之 junction、懸空者、掛載點型)皆落在 `other`;`fs.existsSync` 跟隨連結,懸空連結回 false,會把「存在而非檔案」誤報為「不存在」.
+- **測試用連結**:Windows 可不需系統管理員以 `fs.symlinkSync(絕對路徑, 連結, 'junction')` 建立目錄連結;**懸空連結**＝先建 junction 再刪其指向之資料夾;指向檔案之符號連結需權限,本機無,測試略過(`this.skip()`).
+- **Node 24 之 `fs.rmSync(recursive)` 遇「指向磁碟區 GUID 路徑之掛載點型 junction」不穿透刪除其目標**(以 `mountvol <磁碟> /L` 取 GUID 路徑實測:`lstat` 為資料夾而非連結,遞迴刪除含該 junction 之資料夾後,指向處之檔案仍在),故 Z4(改 `fsDelete*Safe`)無法以行為紅示範,改以接線測試(`test/tools/wiringFsSafe.mjs`,以解析掛鉤換 wsemi 三個函數為記錄用替身)釘住「刪除經安全函數並檢查結果」.
+- **等價變異陷阱**:共用之 `readOpt` 對 pw 一律嚴格讀取,故於 `mZip.zipFile` 另寫 `pw = opt.pw ?? ''`(欲「繞過 readOpt 讀 pw」)仍被檢測、為等價變異而存活;改為整個不讀 opt(固定預設)才是有效變異(M27).
+- **修前紅取法**:鏡像根 `./tmp/<案名>/mirror/` 放修前原始碼(`./tmp/<案名>/pre/src`)與**現行測試**,以鏡像根為工作目錄跑(`quiet-run --cwd`),相依沿目錄向上解析至套件之 `node_modules`(同一套件之同版相依,非跨專案);修前碼對全部新測試之結果為紅/載入失敗/行為保持之分列依據.
+- **參數檢測類一律 reject 固定字串**(2026-12-06 續輪,主控裁 V16):`rd.strict` 拋 `Error`,`readOpt` 接住後回 `{ error }`,各入口 `Promise.reject(o.error)`;`rd.strict` 對非一般物件 opt(陣列、字串、類別實例)一律拒(`invalid opt: must be a readable object`),`Object.create(null)` 與 `{}` 收.
+
+## 6. 路徑別名、7z 補名落點(2026-12-06 續輪)
+
+- **修前實測**:`link` 為指向 `real` 之 junction,`mZip.unzip(real/src/a.zip, link/src)` 回成功,`real/src` 被整個取代、來源被刪(wsemi `isPathInside` 明載不解析連結,字面判定被別名繞過);`m7z.zipFolder('x/src', 'x/src/out')` 連跑兩次,第二個壓縮檔含 `src/out.7z`(排除樣式以目標字串 `src/out` 組成,實際落點為 7z 補名後之 `out.7z`).
+- **7z 補名規則**(7-Zip 26.01 實測,`probe` 以 `7z a <目標> <來源>` 逐名):檔名不含 `.` 補 `.7z`(`out`→`out.7z`、`noext `→`noext .7z`);`out.`、`.out`、`a.b`、`a.7z`、`a.zip`、`v1.2` 不補;`out.tar.gz` 因未知壓縮格式 `gz` 以離開碼 2 失敗(既有行為);Windows 去除檔名尾端之點(`out.`→`out`).補名後之落點由 `replaceTarget` 於產出後取實際檔名再檢,預測(`getLanding`)只用於組排除樣式.
+- **取得 8.3 短名**:`cmd` 之 `for %I in ("<路徑>") do @echo %~sI`(輸出為 cp950);須磁碟區啟用短名,測試以「短名與原路徑不同且可存取」為前提,否則略過.
+- **`process.chdir(<junction 路徑>)` 後 `process.cwd()` 保持連結寫法(不換算為實體路徑)**:僅 Windows 如此(POSIX 之 `cwd` 為實體路徑,別名之工作目錄案無從成立,PA06 於非 Windows 略過);別名之工作目錄案(PA06 方向 2)須以斷言驗此前提,否則「工作目錄不取實體路徑」之變異存活.
+- **`fs.realpathSync.native` 之換算範圍(Windows 11,2026-12-06 實測)**:換算 junction、符號連結、8.3 短名與 `subst` 磁碟(`Y:\src\a.txt` 得底層實體路徑),**不換算** SMB 回環之本機管理共用(`\\localhost\C$\x` 之結果仍為 `\\localhost\C$\x`),故另以 `uncLocalToDrive` 把 `\\localhost`、`\\127.0.0.1`、`\\<本機名稱>` 之 `X$` 換算為 `X:\`(PA04b 端到端、PA11 單測);自訂共用名與對應至遠端之網路磁碟無從得知其本機位置,為已知限制.測試以 `fs.existsSync` 探該主機名稱之共用是否可用(依網路與共用設定而異),不可用者略過該名稱.
+- **7z 排除樣式之萬用字元**:`-x!<相對路徑>` 之路徑含 `*`、`?`(POSIX 檔名可含)時未跳脫,為既有寫法,本輪未改(規則帳本 R10 已知限制).
+- **只驗第 2 次產物會漏**:列舉排除之別名案(PA09)須驗**第 1 次**(落點尚不存在,暫存資料夾須已被排除,依賴 `realPathOf` 向上找既存上層)與第 2 次(落點已存在,舊壓縮檔須被排除);只驗第 2 次時「不向上找既存上層」之變異存活(M45).
+- **等價變異**:`inFrame` 把目標換算為與列舉項目同一寫法後,「`p !== fpTarFrame`」與「`path.relative(fpTarFrame, p) !== ''`」於各種寫法(大小寫、`./`、`..`、連結、8.3 短名)下差異 0(288 項比對),故前者不列為變異;有效之舊式變異為「以未經換算之 `path.resolve(fpTar)` 比字串」(M16).
+- **同一測試案內建立之測試路徑一律絕對路徑**:案內 `process.chdir` 時,相對之夾具路徑(`./test/_tmp/…`)會指向錯處(PA06 初版以相對 `base` 呼叫 `snapOf`,ENOENT).

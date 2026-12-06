@@ -257,7 +257,7 @@ describe('mZip', function() {
         //規格: JSDoc opt.level「範圍為0至9」, 範圍外或非整數須reject
         it('ZF05 level超出0至9或非整數時reject', async function() {
             for (let level of [-1, 10, 'abc', 5.5]) {
-                assert.match(errMsg(await getRejection(wz.mZip.zipFile(fpTxt, `${fdTmp}/zf05.zip`, { level }))), /Invalid level/, String(level))
+                assert.match(errMsg(await getRejection(wz.mZip.zipFile(fpTxt, `${fdTmp}/zf05.zip`, { level }))), /^invalid opt\.level: must be an integer from 0 to 9$/, String(level))
             }
         })
 
@@ -266,7 +266,7 @@ describe('mZip', function() {
             for (let fun of [(t) => wz.mZip.zipFile(fpTxt, t, { level: 10 }), (t) => wz.mZip.zipFolder(fdSrc, t, { level: 10 })]) {
                 let fp = `${fdTmp}/zf13.zip`
                 fs.writeFileSync(fp, 'existing')
-                assert.match(errMsg(await getRejection(fun(fp))), /Invalid level/)
+                assert.match(errMsg(await getRejection(fun(fp))), /^invalid opt\.level: must be an integer from 0 to 9$/)
                 assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'existing')
             }
         })
@@ -420,7 +420,7 @@ describe('mZip', function() {
 
         //規格: JSDoc opt.level範圍
         it('ZD09 level無效時reject', async function() {
-            assert.match(errMsg(await getRejection(wz.mZip.zipFolder(fdSrc, `${fdTmp}/zd09.zip`, { level: 10 }))), /Invalid level/)
+            assert.match(errMsg(await getRejection(wz.mZip.zipFolder(fdSrc, `${fdTmp}/zd09.zip`, { level: 10 }))), /^invalid opt\.level: must be an integer from 0 to 9$/)
         })
 
         //規格: JSDoc「壓縮資料夾」含全部子資料夾與檔案(不論層數); 列舉來源之層數不得受限(wsemi之fsTreeFolder未給opt.levelLimit才窮舉全部層級, 給levelLimit則只列至該層)
