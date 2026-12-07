@@ -1,13 +1,14 @@
 {
   "name": "w-zip",
-  "version": "1.0.103",
+  "version": "1.0.104",
+  "description": "zip與7z檔案壓縮、解壓縮及zip內容讀取之套件",
   "main": "dist/w-zip.umd.js",
   "dependencies": {
     "@zip.js/zip.js": "^2.25.1",
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -23,7 +24,11 @@
     "compression",
     "zip",
     "7z",
-    "nodejs"
+    "nodejs",
+    "unzip",
+    "壓縮",
+    "解壓縮",
+    "password"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

@@ -8,8 +8,25 @@ A compression tool with zip and 7z.
 [![npm download](https://img.shields.io/npm/dm/w-zip.svg)](https://npmjs.org/package/w-zip) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-zip.svg)](https://www.jsdelivr.com/package/npm/w-zip)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-zip/mZip.html).
+## 定位
+
+zip與7z檔案壓縮、解壓縮及zip內容讀取之套件
+
+## 何時用 / 不適用
+
+- 適用:以純 JavaScript 壓縮與解壓 zip(`mZip`),可設密碼,不需外部程式
+- 適用:不解壓即列出 zip 內之項目,或讀出單一項目之內容(`mZip.listEntries`、`mZip.readEntry`)
+- 適用:需要 7z 格式(`m7z`),執行環境已安裝 7-Zip
+- 不適用:依設定檔備份檔案資料夾並清理過期備份,請用 w-backup
+- 不適用:解壓結果要併入既有資料夾(`unzip` 會整個取代目標資料夾)
+- 不適用:瀏覽器端壓縮(本套件以 Node.js 檔案系統運作)
+
+## API 一覽
+<!-- wpt:api:start files=WZip.mjs -->
+
+無公開 API 說明
+
+<!-- wpt:api:end -->
 
 ## Core
 > If you want to use `7z` on windows, it needs to install `7z`.
@@ -205,6 +222,41 @@ test()
 // unzip2 with password after
 ```
 
+## 用法
+
+
+壓縮、列出、讀取與解壓 zip(改寫自 `g_zip.mjs`,樣本檔由範例自行建立):
+
+```js
+import fs from 'fs'
+import wz from 'w-zip'
+
+async function test() {
+
+    //準備樣本
+    fs.mkdirSync('./demo/src/sub', { recursive: true })
+    fs.writeFileSync('./demo/src/a.txt', 'abc')
+    fs.writeFileSync('./demo/src/sub/b.txt', '中文內容')
+
+    //zipFolder, 加密碼
+    console.log(await wz.mZip.zipFolder('./demo/src', './demo/src.zip', { pw: 'abc' }))
+
+    //listEntries, 不解壓即列出內容
+    console.log((await wz.mZip.listEntries('./demo/src.zip')).map((v) => v.filename))
+
+    //readEntry, 讀單一項目
+    console.log(await wz.mZip.readEntry('./demo/src.zip', 'src/sub/b.txt', { pw: 'abc' }))
+
+    //unzip, 解壓至資料夾(目標資料夾既有內容會整個取代)
+    console.log(await wz.mZip.unzip('./demo/src.zip', './demo/out', { pw: 'abc' }))
+
+}
+test()
+    .catch((err) => {
+        console.log(err)
+    })
+```
+
 ## Breaking changes
 
 - `m7z.zipFile` and `m7z.zipFolder` pass the resolved absolute source path to 7-Zip, so entry names no longer depend on how the source path is written: they start at the source file or folder name. The archive layout changes when the source is given as:
@@ -223,3 +275,6 @@ test()
 - Source checks no longer follow links: a dangling link given as source is rejected as `path of source is not file` or `path of source is not folder` (previously `invalid path of source file`), and a mount-point-type junction (reported as a directory by `lstat` but located elsewhere) is no longer accepted as a source folder. `mZip.listEntries` and `mZip.readEntry` accept a `Uint8Array` from another realm (`vm`, iframe) as in-memory source.
 - Source and target positions are compared by real path. The rules "the target must not be the file system root, the source itself, a parent of the source, nor the working directory or a parent of it" used to compare the written paths only, so a link (junction or symbolic link) in one of the parent folders could hide the relation: with `link` pointing to `real`, `mZip.unzip('real/src/a.zip', 'link/src')` replaced `real/src` as a whole and deleted the archive it was reading. Now the real path of the source, the target and the working directory (the nearest existing parent for a path that does not exist yet, then the missing tail) is compared in addition to the written path, and such a call is rejected with `unsafe fpTar` before anything is changed. The same applies to 8.3 short names, `subst` drives and the local administrative shares of Windows (`\\localhost\C$\...`, `\\127.0.0.1\C$\...`, `\\<host name>\C$\...`). Not recognised (the real location cannot be known): custom shares and network drives mapped to another computer. `mZip.zipFolder` and `m7z.zipFolder` also recognise an existing target (and the temporary folder) that lies inside the source folder when it is written through a link.
 - `m7z.zipFolder`: when the target has no extension and lies inside the source folder (e.g. `zipFolder('x/src', 'x/src/out')`), 7-Zip writes `out.7z`; the exclusion of the existing target now covers that real output file. Previously the second run packed the first archive (`src/out.7z`) into the new one, and a temporary folder could be packed as well when the target was written through a link. Archives of every other input are unchanged.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-zip/mZip.html).
