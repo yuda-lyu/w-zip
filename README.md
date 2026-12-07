@@ -24,7 +24,17 @@ zip與7z檔案壓縮、解壓縮及zip內容讀取之套件
 ## API 一覽
 <!-- wpt:api:start files=WZip.mjs -->
 
-無公開 API 說明
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WZip.mZip.zipFile | fpSrc, fpTar, [opt], [opt.level], [opt.pw] | 壓縮檔案 |
+| WZip.mZip.zipFolder | fpSrc, fpTar, [opt], [opt.level], [opt.pw] | 壓縮資料夾 |
+| WZip.mZip.unzip | fpSrc, fpTar, [opt], [opt.pw] | 解壓縮檔案至資料夾 |
+| WZip.mZip.listEntries | src | 列出壓縮檔內項目，不解壓至資料夾 |
+| WZip.mZip.readEntry | src, filename, [opt], [opt.type], [opt.pw] | 讀取壓縮檔內單一項目，不解壓至資料夾 |
+| WZip.m7z.setProg | [path7zexe] | 設定7z執行檔位置 |
+| WZip.m7z.zipFile | fpSrc, fpTar, [opt], [opt.level], [opt.pw] | 壓縮檔案 |
+| WZip.m7z.zipFolder | fpSrc, fpTar, [opt], [opt.level], [opt.pw] | 壓縮資料夾 |
+| WZip.m7z.unzip | fpSrc, fpTar, [opt], [opt.pw] | 解壓縮檔案至資料夾 |
 
 <!-- wpt:api:end -->
 

@@ -1,5 +1,5 @@
 /*!
- * w-zip v1.0.104
+ * w-zip v1.0.105
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */
