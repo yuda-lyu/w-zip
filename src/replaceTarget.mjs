@@ -9,9 +9,15 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
+import fsRenameFolderSafe from 'wsemi/src/fsRenameFolderSafe.mjs'
 
 
-//removeQuiet, 刪除檔案或資料夾(wsemi之fsDeleteFileSafe、fsDeleteFolderSafe: 占用類錯誤有上限重試, 不跟進連結, 受保護路徑不刪), 以chkFsResult檢查結果; 失敗時回傳false而不拋錯(清理失敗不得使已完成之取代變為失敗, 亦不得蓋過原始錯誤)
+//MSG_REPLACE, 以產物取代目標失敗之固定訊息(不帶路徑; Error之code保留原生錯誤碼)
+let MSG_REPLACE = 'failed to replace fpTar'
+
+
+//removeQuiet,刪除檔案或資料夾(wsemi之fsDeleteFileSafe、fsDeleteFolderSafe: 占用類錯誤有上限重試, 不跟進連結, 受保護路徑不刪), 以chkFsResult檢查結果; 失敗時回傳false而不拋錯(清理失敗不得使已完成之取代變為失敗, 亦不得蓋過原始錯誤)
 function removeQuiet(p, isFolder) {
     try {
         chkFsResult(isFolder ? fsDeleteFolderSafe(p) : fsDeleteFileSafe(p), 'failed to remove')
@@ -23,10 +29,26 @@ function removeQuiet(p, isFolder) {
 }
 
 
+//headBytes, 取字串s之前段使其UTF-8位元組數不超過n, 不切斷碼位
+function headBytes(s, n) {
+    let out = ''
+    let size = 0
+    for (let c of s) {
+        size += Buffer.byteLength(c)
+        if (size > n) {
+            break
+        }
+        out += c
+    }
+    return out
+}
+
+
 //genName, 產生目標同層之暫存或備份名稱(含.wzip-以利辨識)
+//目標名稱加後綴超過255個UTF-8位元組者, 目標名稱先取前段(同wsemi之genTmpFilePath之作法), 否則長檔名之目標無法建立暫存; NTFS之名稱上限為255個UTF-16單位、ext4為255位元組, 位元組數不小於單位數故以位元組計; 唯一性由後綴之行程pid、時間與隨機碼提供
 function genName(fp, tag) {
-    let rand = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    return path.join(path.dirname(fp), `${path.basename(fp)}.wzip-${tag}-${rand}`)
+    let suffix = `.wzip-${tag}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    return path.join(path.dirname(fp), `${headBytes(path.basename(fp), 255 - Buffer.byteLength(suffix))}${suffix}`)
 }
 
 
@@ -56,23 +78,55 @@ function getKindError(fp, kind) {
 }
 
 
-//commit, 以產物取代目標: 既有目標先改名備份, 產物改名為目標, 改名失敗則還原備份; 成功後刪除備份(依產物種類isFolder以fsDeleteFolderSafe或fsDeleteFileSafe)
+//isDeviceForm, 路徑是否為裝置命名空間('\\.\…')或'\\?\'後非磁碟機亦非UNC(如'\\?\Volume{…}\…')之形式: wsemi之改名與刪除函數視其為受保護路徑而拒收
+function isDeviceForm(p) {
+    return /^\\\\(?:\.\\|\?\\(?![A-Za-z]:|UNC\\))/i.test(p)
+}
+
+
+//renameNative, 原生改名, 結果形狀同wsemi之改名函數, 只供isDeviceForm之目標使用
+function renameNative(from, to) {
+    try {
+        fs.renameSync(from, to)
+        return { success: 'done' }
+    }
+    catch (error) {
+        return { error }
+    }
+}
+
+
+//commit, 以產物取代目標, 改名經wsemi之fsRenameFileSafe、fsRenameFolderSafe(占用類錯誤有上限重試, 不取代連結與受保護路徑), 失敗時拋固定訊息之Error
+//目標仍為isDeviceForm(toDriveForm換算不到磁碟機形式, 如磁碟區GUID之根、無磁碟代號之磁碟區)者, 改以原生改名(同改版前), 暫存與備份照舊刪不掉而殘留
+//檔案: 先以覆蓋改名一次取代目標(目標不會有消失之空窗); 失敗者退回「移開再就位」——Windows下目標被他行程以一般方式開著(共用刪除)或具唯讀屬性時覆蓋改名回EPERM, 而移開再就位可成功(2026-12-18實測)
+//移開再就位: 既有目標先改名備份, 產物改名為目標, 失敗則還原備份(還原亦失敗時不蓋掉原錯誤, 備份留於目標同層, 名稱含.wzip-old-); 成功後刪除備份(依產物種類isFolder以fsDeleteFolderSafe或fsDeleteFileSafe)
+//資料夾不以fsRenameFolderSafe之opt.overwrite取代: 其備份名為「目標.行程pid-時間-隨機碼.tmp」, 不合本套件之殘留名稱(.wzip-old-)
 function commit(fpProduct, fpFinal, isFolder) {
+
+    let native = isDeviceForm(fpFinal)
+
+    //overwrite
+    if (!native && !isFolder && !fsRenameFileSafe(fpProduct, fpFinal, { overwrite: true }).error) {
+        return
+    }
+
+    let rename = native ? renameNative : (isFolder ? fsRenameFolderSafe : fsRenameFileSafe)
+    let move = (from, to) => chkFsResult(rename(from, to), MSG_REPLACE)
 
     //backup
     let fpOld = null
     if (fsExists(fpFinal)) {
         fpOld = genName(fpFinal, 'old')
-        fs.renameSync(fpFinal, fpOld)
+        move(fpFinal, fpOld)
     }
 
     //rename
     try {
-        fs.renameSync(fpProduct, fpFinal)
+        move(fpProduct, fpFinal)
     }
     catch (err) {
         if (fpOld !== null) {
-            fs.renameSync(fpOld, fpFinal)
+            rename(fpOld, fpFinal) //回結果物件而不拋錯, 還原失敗不蓋掉原錯誤
         }
         throw err
     }
@@ -173,10 +227,20 @@ function getTargetError(fpTar, fpSrc) {
 }
 
 
+//toDriveForm, '\\?\Volume{…}\…'與'\\.\…'(裝置命名空間)形式之路徑換算為磁碟機形式(上層資料夾之實體路徑接檔名): wsemi之改名與刪除函數視該二形式為受保護路徑而拒收, 原以該二形式寫出亦因暫存資料夾刪不掉而殘留(2026-12-18實測); 換算不到者原樣
+function toDriveForm(p) {
+    if (!/^\\\\(?:\?\\Volume\{|\.\\)/i.test(p)) {
+        return p
+    }
+    return path.join(realPathOf(path.dirname(p)), path.basename(p))
+}
+
+
 //replaceTarget, 於目標同層之暫存資料夾產出結果, 成功後才以結果取代目標, 失敗時刪除暫存而不變動既有目標
 //fun(fpOut)須於fpOut產出結果(壓縮檔或解壓資料夾), fpOut與目標同名(7z依副檔名決定格式)
 //kind為產物之種類: 'file'(壓縮檔, 目標為既有資料夾或連結時reject)或'folder'(解壓資料夾, 目標為既有檔案或連結時reject, 為既有資料夾時整個取代)
-async function replaceTarget(fpTar, fpSrc, fun, kind) {
+//chkSrc為選配之來源內容檢查, 回傳非空字串即reject該字串; 於目標檢查之後、建立資料夾與寫出之前執行
+async function replaceTarget(fpTar, fpSrc, fun, kind, chkSrc) {
 
     //check kind, 程式誤用
     if (kind !== 'file' && kind !== 'folder') {
@@ -188,13 +252,21 @@ async function replaceTarget(fpTar, fpSrc, fun, kind) {
     if (errTar !== '') {
         return Promise.reject(errTar)
     }
-    fpTar = path.resolve(fpTar)
+    fpTar = toDriveForm(path.resolve(fpTar))
     let errKind = getKindError(fpTar, kind)
     if (errKind !== '') {
         return Promise.reject(errKind)
     }
 
-    //mkdir, 目標上層資料夾不存在時建立
+    //check, 來源內容
+    if (chkSrc) {
+        let errSrc = chkSrc()
+        if (errSrc !== '') {
+            return Promise.reject(errSrc)
+        }
+    }
+
+    //mkdir,目標上層資料夾不存在時建立
     fs.mkdirSync(path.dirname(fpTar), { recursive: true })
 
     //fdTemp

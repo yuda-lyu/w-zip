@@ -7,6 +7,7 @@ import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
 import readOpt from './readOpt.mjs'
 import replaceTarget, { isSameOrInside, inFrame } from './replaceTarget.mjs'
+import getSrcLinkError from './chkSrcLinks.mjs'
 
 
 /**
@@ -111,7 +112,7 @@ function m7z() {
                 error: 'invalid path of 7z'
             }
         }
-        if (!fs.statSync(path7zexe).isFile()) { //statSync會跟隨符號連結, 7z執行檔為連結時亦視為檔案
+        if (!fsIsFile(path7zexe, { followLink: true })) { //followLink使7z執行檔為符號連結時亦視為檔案
             return {
                 error: 'path of 7z is not file'
             }
@@ -174,7 +175,7 @@ function m7z() {
     /**
      * 壓縮檔案
      *
-     * 壓縮檔內項目名為來源檔名。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。
+     * 壓縮檔內項目名為來源檔名。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入壓縮來源檔案位置字串
@@ -223,7 +224,7 @@ function m7z() {
     /**
      * 壓縮資料夾
      *
-     * 壓縮檔內以來源資料夾名稱為根目錄，含全部子資料夾與檔案，空資料夾亦保留，目標位於來源資料夾內時不含目標本身。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。
+     * 壓縮檔內以來源資料夾名稱為根目錄，含全部子資料夾與檔案，空資料夾亦保留，目標位於來源資料夾內時不含目標本身。指向檔案之連結由7z依其預設處理；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標(與mZip.zipFolder同一判定)。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入壓縮來源資料夾位置字串
@@ -252,7 +253,7 @@ function m7z() {
 
         //r, 於目標同層暫存產出, 成功後才取代目標, 失敗時不變動既有目標
         let error = null
-        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw, getExcludes(fpSrc, fpTar, fpOut)), 'file')
+        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw, getExcludes(fpSrc, fpTar, fpOut)), 'file', () => getSrcLinkError(fpSrc))
             .catch((err) => {
                 error = err
             })
@@ -272,7 +273,7 @@ function m7z() {
     /**
      * 解壓縮檔案至資料夾
      *
-     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。以非互動方式執行7z：加密檔未給密碼或密碼錯誤時reject，同名項目以最後一筆為準。項目路徑含'..'者由7z去除後解壓於目標資料夾內。
+     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject(訊息含'failed to replace fpTar')。以非互動方式執行7z：加密檔未給密碼或密碼錯誤時reject，同名項目以最後一筆為準。項目路徑含'..'者由7z去除後解壓於目標資料夾內。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入解壓縮來源檔案位置字串

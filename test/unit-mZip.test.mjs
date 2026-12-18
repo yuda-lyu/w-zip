@@ -93,7 +93,7 @@ describe('mZip', function() {
             let rename0 = fs.renameSync
             fs.renameSync = (a, b) => {
                 if (path.resolve(String(b)) === path.resolve(fp) && !String(a).includes('.wzip-old-')) {
-                    throw new Error('mock rename failure') //僅擋「產物改名為目標」, 備份與還原照常
+                    throw Object.assign(new Error('mock rename failure'), { code: 'EXDEV' }) //僅擋「產物改名為目標」, 備份與還原照常
                 }
                 return rename0(a, b)
             }
@@ -104,7 +104,8 @@ describe('mZip', function() {
             finally {
                 fs.renameSync = rename0
             }
-            assert.match(errMsg(err), /mock rename failure/)
+            assert.strict.equal(errMsg(err), 'failed to replace fpTar') //固定訊息不帶路徑, code保留原生錯誤碼
+            assert.strict.equal(err.code, 'EXDEV')
             assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'existing')
             assert.strict.deepEqual(listWzip(fd), [])
         })
@@ -485,7 +486,7 @@ describe('mZip', function() {
             let out = execFileSync(process.execPath, [script, fd], { encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
             let r = JSON.parse(out.trim().split('\n').pop())
             let root = path.parse(fd).root
-            assert.strict.deepEqual(r.listed, [root]) //確以根目錄為來源列舉
+            assert.strict.deepEqual(r.listed, [root, root]) //確以根目錄為來源列舉: 來源連結檢查(寫出前)與寫出壓縮檔各一次
             let rel = path.relative(root, path.join(fd, 'd')).split(path.sep).join('/')
             assert.strict.deepEqual(r.names, [`${rel}/`, `${rel}/f.txt`])
             await wz.mZip.listEntries(path.join(fd, 'root.zip')) //無不安全路徑項目, 本套件可讀回

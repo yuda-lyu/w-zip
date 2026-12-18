@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
 import wz from '../src/WZip.mjs'
-import { exe7zDefault, has7z, makeZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, getRejection, errMsg, treeOf, sha, assertSameTree, withTimeout } from './tools/helpers.mjs'
+import { exe7zDefault, has7z, run7z, makeZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, getRejection, errMsg, treeOf, sha, assertSameTree, withTimeout } from './tools/helpers.mjs'
 
 
 describe('m7z', function() {
@@ -59,6 +59,25 @@ describe('m7z', function() {
         //規格: JSDoc「執行成功物件內會提供success欄位」; 重現第1行(給檔案須成功)
         it('SP01a 給存在之檔案回success', function() {
             assert.strict.deepEqual(wz.m7z.setProg(fpFake), { success: 'done: ' + fpFake })
+        })
+
+        //規格: JSDoc「可為符號連結」; 本機無建立符號連結之權限時以lstat替身模擬(lstat視為連結, stat仍為檔案)
+        it('SP07 給指向檔案之連結回success(跟進連結判定)', function() {
+            let lstat0 = fs.lstatSync
+            fs.lstatSync = (p, ...a) => {
+                let st = lstat0(p, ...a)
+                if (path.resolve(String(p)) === fpFake) {
+                    st.isFile = () => false
+                    st.isSymbolicLink = () => true
+                }
+                return st
+            }
+            try {
+                assert.strict.deepEqual(wz.m7z.setProg(fpFake), { success: 'done: ' + fpFake })
+            }
+            finally {
+                fs.lstatSync = lstat0
+            }
         })
 
     })
@@ -191,7 +210,7 @@ describe('m7z', function() {
                 let rename0 = fs.renameSync
                 fs.renameSync = (a, b) => {
                     if (path.resolve(String(b)) === path.resolve(fp) && !String(a).includes('.wzip-old-')) {
-                        throw new Error('mock rename failure') //僅擋「產物改名為目標」, 備份與還原照常
+                        throw Object.assign(new Error('mock rename failure'), { code: 'EXDEV' }) //僅擋「產物改名為目標」, 備份與還原照常
                     }
                     return rename0(a, b)
                 }
@@ -202,7 +221,8 @@ describe('m7z', function() {
                 finally {
                     fs.renameSync = rename0
                 }
-                assert.match(errMsg(err), /mock rename failure/)
+                assert.strict.equal(errMsg(err), 'failed to replace fpTar') //固定訊息不帶路徑, code保留原生錯誤碼
+                assert.strict.equal(err.code, 'EXDEV')
                 assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'existing')
                 assert.strict.deepEqual(listWzip(fd), [])
             })
@@ -396,6 +416,17 @@ describe('m7z', function() {
                 await wz.m7z.zipFile(fpTxt, `${fdTmp}/mz05-9.7z`, { level: 9 })
                 assert.ok(fs.statSync(`${fdTmp}/mz05-0.7z`).size > fs.statSync(`${fdTmp}/mz05-9.7z`).size)
                 assert.ok(await getRejection(wz.m7z.zipFile(fpTxt, `${fdTmp}/mz05-n.7z`, { level: -1 })))
+            })
+
+            //規格: JSDoc opt.level於zipFolder亦同: 0為不壓縮(7z列出之方法為Copy)
+            it('MZ05c zipFolder之level 0傳至7z為不壓縮, level 9為壓縮', async function() {
+                for (let [level, stored] of [[0, true], [9, false]]) {
+                    let fp = `${fdTmp}/mz05c-${level}.7z`
+                    await wz.m7z.zipFolder(fdSrc, fp, { level })
+                    let methods = run7z(['l', '-slt', path.resolve(fp)]).out.split(/\r?\n/).filter((v) => v.startsWith('Method = ')).map((v) => v.slice(9).trim()).filter((v) => v !== '')
+                    assert.ok(methods.length > 0)
+                    assert.strict.equal(methods.every((v) => v === 'Copy'), stored, `${level}: ${methods.join()}`)
+                }
             })
 
             //規格: JSDoc opt.level「範圍為0至9」, 範圍外或非整數須reject(訊息同mZip)

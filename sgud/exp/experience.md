@@ -67,3 +67,14 @@
 - **只驗第 2 次產物會漏**:列舉排除之別名案(PA09)須驗**第 1 次**(落點尚不存在,暫存資料夾須已被排除,依賴 `realPathOf` 向上找既存上層)與第 2 次(落點已存在,舊壓縮檔須被排除);只驗第 2 次時「不向上找既存上層」之變異存活(M45).
 - **等價變異**:`inFrame` 把目標換算為與列舉項目同一寫法後,「`p !== fpTarFrame`」與「`path.relative(fpTarFrame, p) !== ''`」於各種寫法(大小寫、`./`、`..`、連結、8.3 短名)下差異 0(288 項比對),故前者不列為變異;有效之舊式變異為「以未經換算之 `path.resolve(fpTar)` 比字串」(M16).
 - **同一測試案內建立之測試路徑一律絕對路徑**:案內 `process.chdir` 時,相對之夾具路徑(`./test/_tmp/…`)會指向錯處(PA06 初版以相對 `base` 呼叫 `snapOf`,ENOENT).
+
+## 7. 來源內連結、長名稱與占用(2026-12-18,排程第 1324 項)
+
+- **覆蓋改名與移開再就位之差**(Windows 11 實測):目標被他行程以 `fs.openSync(fp,'r')`(libuv 帶 `FILE_SHARE_DELETE`)開著或具唯讀屬性時,`rename` 覆蓋回 `EPERM`,把目標改名移開再把產物改名就位則成功;改用 `fsRenameFileSafe(…,{ overwrite: true })` 時須保留移開再就位之退回,否則原本成功之情形變為 reject.
+- **獨占持檔之替身**:`fs.openSync(fp, fs.constants.O_RDONLY | 0x10000000)`(libuv 之 `UV_FS_O_EXLOCK`,不共用刪除)使移開回 `EBUSY`、覆蓋回 `EPERM`,同一行程內即可重現(分享限制以代號計);以它造「短暫占用」時,於首次改名失敗之替身中 `closeSync` 即得決定性案.
+- **受保護路徑**:wsemi 之改名、刪除函數把 `\\?\Volume{…}\…` 與 `\\.\…` 視為受保護而拒收(`\\?\C:\…` 依內層路徑判);原以這兩形式寫出回成功但暫存與備份殘留.`fs.realpathSync.native` 對該二形式之一般資料夾回傳磁碟機形式,但磁碟區 GUID 路徑之**根目錄**取不到(`EISDIR`).
+- **掛載點型 junction**(指向磁碟區 GUID 路徑,免管理員即可建立):`lstat` 之 `isSymbolicLink()` 為假、`isDirectory()` 為真,`fsIsFolder` 為假;`fsTreeFolder` 列為資料夾(指向處存在)或檔案(不存在)而不走入——只判 `isSymbolicLink` 會漏.
+- **posix 行為之模擬**(Windows 上):以 `registerHooks` 只替換 `src/mZip.mjs` 之 `path` 匯入(`sep='/'`、`join=posix.join`、`relative` 換分隔後把標記 `~bs~` 換為字面 `\`),檔名含 `\` 者以標記代之;解壓端以攔 `writeFileSync` 之路徑引數判別(Windows 之檔案系統看不出差別).見 `test/tools/posixProbe.mjs`.
+- **zip 之項目名含 `\`**:zip.js 寫入端不收,夾具以同長度之 `@` 寫入後以 `replaceName` 換(本地標頭與中央目錄各 1 處).
+- **改用會拒收某類路徑之下層函數時,要連「換算不到」那一格一起測**:只測了 `\\?\Volume{…}` 目標可換算為磁碟機形式之情形,漏了目標直接位於磁碟區根(`realpathSync.native` 拋 `EISDIR`)者,使原本寫得出之情形變為 reject 並留下含產物之暫存;以「讓該上層之 realpath 失敗」之替身可決定性重現.
+- **兩個看似獨立之缺陷,修法併用時要另測交互**:寫出端保留 posix 檔名之 `\`、讀取端把 `\` 當分隔,兩者各自正確,併用時 `a\b` 與 `a/b` 解壓互蓋.

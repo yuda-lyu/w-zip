@@ -413,13 +413,21 @@ describe('replaceTarget', function() {
         //has, 事件列是否含種類t且路徑符合re之項目, 且其後緊接檢查結果之事件(ok為期望值)
         let hasDel = (ev, t, re, ok) => ev.some((e, i) => e.t === t && re.test(e.p) && ev[i + 1] && ev[i + 1].t === 'chk' && ev[i + 1].ok === ok)
 
-        it('RT23 壓縮取代既有檔案: 備份經fsDeleteFileSafe、暫存經fsDeleteFolderSafe, 皆檢查結果', function() {
-            assert.ok(r.zipOk.result.startsWith('done: '))
-            assert.strict.equal(r.zipOk.head, 'PK')
-            assert.ok(hasDel(r.zipOk.ev, 'file', /\.wzip-old-[^\\/]+$/, true), JSON.stringify(r.zipOk.ev))
-            assert.ok(hasDel(r.zipOk.ev, 'folder', /\.wzip-tmp-[^\\/]+$/, true), JSON.stringify(r.zipOk.ev))
-            assert.ok(!r.zipOk.ev.some((e) => e.t === 'folder' && /\.wzip-old-/.test(e.p)), '檔案之備份不得以資料夾刪除函數處理')
-            assert.strict.deepEqual(r.zipOk.left, [])
+        //覆蓋改名成功者無備份; 目標被開啟(Windows下覆蓋改名回EPERM)者退回移開再就位, 備份以檔案刪除函數處理
+        let isWin = process.platform === 'win32'
+
+        it('RT23 壓縮取代既有檔案: 備份(退回移開再就位時)經fsDeleteFileSafe、暫存經fsDeleteFolderSafe, 皆檢查結果', function() {
+            for (let c of [r.zipOk, r.zipHeld]) {
+                assert.ok(c.result.startsWith('done: '))
+                assert.strict.equal(c.head, 'PK')
+                assert.ok(hasDel(c.ev, 'folder', /\.wzip-tmp-[^\\/]+$/, true), JSON.stringify(c.ev))
+                assert.ok(!c.ev.some((e) => e.t === 'folder' && /\.wzip-old-/.test(e.p)), '檔案之備份不得以資料夾刪除函數處理')
+                assert.strict.deepEqual(c.left, [])
+            }
+            assert.ok(!r.zipOk.ev.some((e) => e.t === 'file'), JSON.stringify(r.zipOk.ev))
+            if (isWin) {
+                assert.ok(hasDel(r.zipHeld.ev, 'file', /\.wzip-old-[^\\/]+$/, true), JSON.stringify(r.zipHeld.ev))
+            }
         })
 
         it('RT24 解壓取代既有資料夾: 備份與暫存皆經fsDeleteFolderSafe, 皆檢查結果', function() {
@@ -434,9 +442,11 @@ describe('replaceTarget', function() {
         it('RT25 刪除失敗(回傳error)時已完成之取代不受影響, 備份與暫存殘留於目標同層', function() {
             assert.ok(r.zipFail.result.startsWith('done: '))
             assert.strict.equal(r.zipFail.head, 'PK')
-            assert.ok(hasDel(r.zipFail.ev, 'file', /\.wzip-old-/, false), JSON.stringify(r.zipFail.ev))
+            if (isWin) {
+                assert.ok(hasDel(r.zipFail.ev, 'file', /\.wzip-old-/, false), JSON.stringify(r.zipFail.ev))
+            }
             assert.ok(hasDel(r.zipFail.ev, 'folder', /\.wzip-tmp-/, false), JSON.stringify(r.zipFail.ev))
-            assert.strict.equal(r.zipFail.leftOld, 1)
+            assert.strict.equal(r.zipFail.leftOld, isWin ? 1 : 0)
             assert.strict.equal(r.zipFail.leftTmp, 1)
             assert.ok(r.unzipFail.result.startsWith('done: '))
             assert.ok(!r.unzipFail.tree.includes('keep.txt'))

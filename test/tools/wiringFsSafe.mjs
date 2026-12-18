@@ -65,11 +65,27 @@ let r = {}
 
 await wz.mZip.zipFile(fpSrc, fpBase)
 
-//case1, 壓縮取代既有檔案(正常刪除)
-let fpExist = path.join(fdRoot, 'exist.zip')
-fs.writeFileSync(fpExist, 'existing')
-take()
-r.zipOk = { result: await wz.mZip.zipFile(fpSrc, fpExist), ev: take(), head: fs.readFileSync(fpExist).subarray(0, 2).toString('latin1'), left: fs.readdirSync(fdRoot).filter((v) => v.includes('.wzip-')) }
+//zipReplace, 壓縮取代既有檔案; held為true時目標先以一般方式開啟(Windows下覆蓋改名回EPERM而退回「移開再就位」, 故有備份)
+let zipReplace = async (name, held) => {
+    let fp = path.join(fdRoot, name)
+    fs.writeFileSync(fp, 'existing')
+    let fd = held ? fs.openSync(fp, 'r') : null
+    take()
+    try {
+        let result = await wz.mZip.zipFile(fpSrc, fp)
+        let ev = take()
+        return { result, ev, head: fs.readFileSync(fp).subarray(0, 2).toString('latin1'), left: fs.readdirSync(fdRoot).filter((v) => v.includes('.wzip-')) }
+    }
+    finally {
+        if (fd !== null) {
+            fs.closeSync(fd)
+        }
+    }
+}
+
+//case1, 壓縮取代既有檔案(正常刪除): 覆蓋改名不生備份; 目標被開啟者退回移開再就位
+r.zipOk = await zipReplace('exist.zip', false)
+r.zipHeld = await zipReplace('held.zip', true)
 
 //case2, 解壓取代既有資料夾(正常刪除)
 let fdOut = path.join(fdRoot, 'out')
@@ -80,10 +96,8 @@ r.unzipOk = { result: await wz.mZip.unzip(fpBase, fdOut), ev: take(), tree: fs.r
 
 //case3, 刪除失敗(替身回{ error }): 已完成之取代不受影響, 備份與暫存殘留於目標同層(名稱含.wzip-)
 globalThis.__wzipFail = true
-let fpExist2 = path.join(fdRoot, 'exist2.zip')
-fs.writeFileSync(fpExist2, 'existing')
-take()
-r.zipFail = { result: await wz.mZip.zipFile(fpSrc, fpExist2), ev: take(), head: fs.readFileSync(fpExist2).subarray(0, 2).toString('latin1'), leftOld: listWzip(fdRoot, 'old').length, leftTmp: listWzip(fdRoot, 'tmp').length }
+let zipFail = await zipReplace('exist2.zip', true)
+r.zipFail = { ...zipFail, leftOld: listWzip(fdRoot, 'old').length, leftTmp: listWzip(fdRoot, 'tmp').length }
 let fdOut2 = path.join(fdRoot, 'out2')
 fs.mkdirSync(fdOut2, { recursive: true })
 fs.writeFileSync(path.join(fdOut2, 'keep.txt'), 'keep')

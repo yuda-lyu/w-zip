@@ -80,7 +80,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line128">line 128</a>
+        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line133">line 133</a>
     </li></ul></dd>
     
 
@@ -216,7 +216,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line573">line 573</a>
+        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line588">line 588</a>
     </li></ul></dd>
     
 
@@ -381,7 +381,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line619">line 619</a>
+        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line634">line 634</a>
     </li></ul></dd>
     
 
@@ -742,13 +742,13 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>解壓縮檔案至資料夾</p>
-<p>先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。同名項目依序寫出，以最後一筆為準。</p></li></ul></dd>
+<p>先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。項目名以''分隔者正規化為'/'(同listEntries)。同名項目依序寫出，以最後一筆為準。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line290">line 290</a>
+        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line307">line 307</a>
     </li></ul></dd>
     
 
@@ -1063,13 +1063,13 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>壓縮檔案</p>
-<p>壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。</p></li></ul></dd>
+<p>壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line148">line 148</a>
+        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line153">line 153</a>
     </li></ul></dd>
     
 
@@ -1424,13 +1424,13 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>壓縮資料夾</p>
-<p>壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。</p></li></ul></dd>
+<p>壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身。指向檔案之連結會跟隨並收其內容；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line201">line 201</a>
+        <a href="mZip.mjs.html">mZip.mjs</a>, <a href="mZip.mjs.html#line206">line 206</a>
     </li></ul></dd>
     
 
@@ -1789,7 +1789,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 16 2026 22:24:30 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 18 2026 10:36:41 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

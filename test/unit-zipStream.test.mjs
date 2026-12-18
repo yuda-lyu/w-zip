@@ -537,30 +537,35 @@ describe('zipStream', function() {
         })
 
         //規格: 同上; 加入項目之過程發生壓縮器以外之錯誤(如列舉來源資料夾失敗, 壓縮器未中止寫入串流)時, 仍須reject且關閉寫入串流, 不得永不結束
-        it('ER08 列舉來源資料夾失敗時reject, 寫入串流關閉, 既有目標不變, 暫存清除', async function() {
-            let fd = `${fdTmp}/er08`
-            let fdIn = mkTree(`${fd}/in`)
-            let fpTar = `${fd}/a.zip`
-            fs.writeFileSync(fpTar, 'existing')
-            let readdir0 = fs.readdirSync
-            fs.readdirSync = (p, ...args) => {
-                if (path.resolve(String(p)) === path.resolve(fdIn)) {
-                    throw new Error('mock readdir failure')
+        //來源資料夾列舉2次: 寫出前之來源連結檢查(失敗時不開寫入串流)與寫出中之列舉(失敗時寫入串流須關閉)
+        for (let [label, failAt, streams] of [['寫出前之來源檢查', 1, [0, 0]], ['寫出中', 2, [1, 1]]]) {
+            it(`ER08 列舉來源資料夾失敗(${label})時reject, 寫入串流已關閉或未開啟, 既有目標不變, 暫存清除`, async function() {
+                let fd = `${fdTmp}/er08-${failAt}`
+                let fdIn = mkTree(`${fd}/in`)
+                let fpTar = `${fd}/a.zip`
+                fs.writeFileSync(fpTar, 'existing')
+                let readdir0 = fs.readdirSync
+                let n = 0
+                fs.readdirSync = (p, ...args) => {
+                    if (path.resolve(String(p)) === path.resolve(fdIn) && ++n === failAt) {
+                        throw new Error('mock readdir failure')
+                    }
+                    return readdir0(p, ...args)
                 }
-                return readdir0(p, ...args)
-            }
-            let st
-            try {
-                st = await spyWriteStream(() => withTimeout(mm.zipFolder(fdIn, fpTar), 15000))
-            }
-            finally {
-                fs.readdirSync = readdir0
-            }
-            assert.match(errMsg(st.error), /mock readdir failure/)
-            assert.strict.deepEqual([st.opened, st.closed], [1, 1], '寫入串流開啟/關閉數')
-            assert.strict.equal(fs.readFileSync(fpTar, 'utf8'), 'existing')
-            assert.strict.deepEqual(listWzip(fd), [])
-        })
+                let st
+                try {
+                    st = await spyWriteStream(() => withTimeout(mm.zipFolder(fdIn, fpTar), 15000))
+                }
+                finally {
+                    fs.readdirSync = readdir0
+                }
+                assert.strict.equal(n, failAt, 'readdir count')
+                assert.match(errMsg(st.error), /mock readdir failure/)
+                assert.strict.deepEqual([st.opened, st.closed], streams, '寫入串流開啟/關閉數')
+                assert.strict.equal(fs.readFileSync(fpTar, 'utf8'), 'existing')
+                assert.strict.deepEqual(listWzip(fd), [])
+            })
+        }
 
         //規格: JSDoc「目標位於來源資料夾內時不含目標本身」(暫存位於目標同層); 同行程內並發壓縮同一來源且目標皆位於來源內時, 各壓縮檔不得含他方進行中之暫存(寫出串流使進行中之未完成壓縮檔於暫存內可見)
         it('ER09 並發壓縮同一來源(目標皆位於來源內)時不含他方進行中之暫存', async function() {

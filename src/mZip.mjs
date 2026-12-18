@@ -11,10 +11,15 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isu8arr from 'wsemi/src/isu8arr.mjs'
 import readOpt from './readOpt.mjs'
 import replaceTarget, { isSameOrInside, inFrame } from './replaceTarget.mjs'
+import getSrcLinkError from './chkSrcLinks.mjs'
 
 
 //configure
 configure({ useWebWorkers: false }) //關閉web worker改用主執行緒壓縮, 確保nodejs下無殘留worker導致process無法結束
+
+
+//normalizeFilename, 讀取壓縮檔時項目名之'\'視為路徑分隔而正規化為'/'(壓縮檔規範要求以'/'分隔, 部分工具寫入'\'), 解壓與不解壓讀取共用
+let normalizeFilename = (filename) => filename.replaceAll('\\', '/')
 
 
 /**
@@ -135,7 +140,7 @@ function mZip() {
     /**
      * 壓縮檔案
      *
-     * 壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
+     * 壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入壓縮來源檔案位置字串
@@ -188,7 +193,7 @@ function mZip() {
     /**
      * 壓縮資料夾
      *
-     * 壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
+     * 壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身。指向檔案之連結會跟隨並收其內容；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入壓縮來源資料夾位置字串
@@ -241,12 +246,24 @@ function mZip() {
                         return path.relative(fpTarFrame, p) !== '' && !fdTempFrames.some((fdTemp) => isSameOrInside(p, fdTemp))
                     })
 
+                    //keys, 已加入之檔案項目名(依解壓與讀取端之normalizeFilename)
+                    let keys = new Set()
+
                     //add
                     for (let item of items) {
 
-                        //name, zip內相對路徑統一用'/'
+                        //name, zip內相對路徑以'/'分隔, 只換本平台之分隔字元(posix之'\'為檔名字元, 不得拆成子資料夾)
                         let rel = path.relative(fpSrc, item.path)
-                        let name = path.join(bn, rel).replaceAll('\\', '/')
+                        let name = path.join(bn, rel).split(path.sep).join('/')
+
+                        //dup, 正規化後重名者(posix之字面'a\b'檔與巢狀'a/b')解壓時會靜默互蓋, 故即拒(訊息同壓縮檔重名之zip.js訊息)
+                        if (!item.isFolder) {
+                            let key = normalizeFilename(name)
+                            if (keys.has(key)) {
+                                throw new Error('File already exists')
+                            }
+                            keys.add(key)
+                        }
 
                         if (item.isFolder) {
 
@@ -265,7 +282,7 @@ function mZip() {
 
                 })
 
-            }, 'file')
+            }, 'file', () => getSrcLinkError(fpSrc))
 
             return Promise.resolve('done: ' + fpTar)
         }
@@ -278,7 +295,7 @@ function mZip() {
     /**
      * 解壓縮檔案至資料夾
      *
-     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。同名項目依序寫出，以最後一筆為準。
+     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。項目名以'\'分隔者正規化為'/'(同listEntries)。同名項目依序寫出，以最後一筆為準。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入解壓縮來源檔案位置字串
@@ -307,7 +324,7 @@ function mZip() {
         try {
 
             //readerOpt, 驗證CRC32以免資料損毀或錯誤密碼(ZipCrypto僅以1位元組驗證密碼)時寫出錯誤內容
-            let readerOpt = { checkCrc32: true }
+            let readerOpt = { checkCrc32: true, normalizeFilename }
             if (pw !== '') {
                 readerOpt.password = pw
             }
@@ -539,10 +556,8 @@ function mZip() {
 
         }
 
-        //zipReader, 項目名之'\'視為路徑分隔而正規化為'/'(壓縮檔規範要求以'/'分隔, 部分工具寫入'\')
-        let zipReader = new ZipReader(reader, Object.assign({}, readerOpt, {
-            normalizeFilename: (filename) => filename.replaceAll('\\', '/'),
-        }))
+        //zipReader, 項目名正規化見normalizeFilename
+        let zipReader = new ZipReader(reader, Object.assign({}, readerOpt, { normalizeFilename }))
 
         try {
             return await fun(zipReader)
