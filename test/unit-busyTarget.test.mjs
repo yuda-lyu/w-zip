@@ -278,6 +278,34 @@ describe('busyTarget', function() {
 
     })
 
+    //覆蓋改名以非占用類碼失敗(如不支援取代既存檔之檔案系統)時仍移開再就位: wsemi之opt.useBackupFallback只在占用類錯誤走備份退路, 故取代流程由本套件自寫(帳本R5)
+    describe('覆蓋改名不可用', function() {
+
+        it('B11 覆蓋改名持續以非占用類碼失敗時改以移開再就位取代成功且無殘留', async function() {
+            let c = mkCase('b11')
+            let fpTar = path.resolve(c.fp)
+            let rename0 = fs.renameSync
+            let hit = 0
+            fs.renameSync = (a, b) => {
+                if (path.resolve(String(b)) === fpTar && fs.existsSync(fpTar)) {
+                    hit++
+                    throw Object.assign(new Error('mock EEXIST'), { code: 'EEXIST' })
+                }
+                return rename0(a, b)
+            }
+            try {
+                assert.ok(String(await wz.mZip.zipFile(fpSrc, c.fp)).startsWith('done: '))
+            }
+            finally {
+                fs.renameSync = rename0
+            }
+            assert.strict.deepEqual(hit, 1)
+            assert.strict.deepEqual(await zipNames(c.fp), ['a.txt'])
+            assert.strict.deepEqual(listWzip(c.fd), [])
+        })
+
+    })
+
     //還原失敗不得蓋過原始錯誤: 以renameSync替身令「產物就位」拋EXDEV、「備份還原」拋ENOSPC(皆非占用類, 不重試), reject之code須為EXDEV
     describe('還原失敗', function() {
 

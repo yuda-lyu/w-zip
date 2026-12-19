@@ -1,6 +1,6 @@
 {
   "name": "w-zip",
-  "version": "1.0.114",
+  "version": "1.0.115",
   "description": "zip與7z檔案壓縮、解壓縮及zip內容讀取之套件",
   "main": "dist/w-zip.umd.js",
   "dependencies": {

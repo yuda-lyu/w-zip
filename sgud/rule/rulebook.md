@@ -41,16 +41,17 @@
 ## R5 replaceTarget 機制(暫存同層、成功才取代、失敗清除、備份還原);目標種類與落點之檢查見 R12
 
 - 規則:`replaceTarget` 於目標同層暫存資料夾產出、成功後才以產物取代目標,失敗時清除暫存而不變動既有目標;`writeZip` 只在 `fun(fpOut)` 內產出單一檔案.(`isSameOrInside` 之路徑判定見 R10.)
-- 規則(2026-12-18 起,改名一律經 wsemi,不直接呼叫 `fs.renameSync`):
+- 規則(2026-12-18 起,改名經 wsemi;直接呼叫 `fs.renameSync` 只限下列裝置／磁碟區形式之一處):
   - 檔案產物:先以 `fsRenameFileSafe(…, { overwrite: true })` 一次取代目標(目標無消失之空窗);失敗者退回「移開再就位」——Windows 下目標被他行程以一般方式開著(共用刪除)或具唯讀屬性時,覆蓋改名回 `EPERM`,移開再就位仍可成功(實測).
-  - 資料夾產物與上述退回路徑:既有目標改名備份(`genName(目標, 'old')`)、產物改名就位、失敗則還原備份、成功後刪備份.資料夾一律不用 `fsRenameFolderSafe` 之 `opt.overwrite`:其備份名為「目標.行程pid-時間-隨機碼.tmp」,不合本套件之殘留名稱(`.wzip-old-`).
+  - 資料夾產物與上述退回路徑:既有目標改名備份(`genName(目標, 'old')`)、產物改名就位、失敗則還原備份、成功後刪備份.
+  - 上述「移開、換入、還原」由本套件組合 wsemi 之單步改名,不改用其整合選項 `fsRenameFileSafe(…, { overwrite, useBackupFallback, backupName })`、`fsRenameFolderSafe(…, { overwrite, backupName })`(2026-12-19 排程第 1366 項以一次性探針實測 125 情境,改用後 25 格不同;探針未入庫):①整合之檔案退路只在占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)走,覆蓋改名以非占用類碼(`EXDEV`、`EIO`、`EEXIST` 等)失敗即整筆失敗,本套件照舊移開再就位(B11);②`backupName` 之回傳值須過 Windows 嚴格檔名規則,保留裝置名之目標(`con.zip`、`aux` 等)於任何寫入前整筆拒收;③清除備份須取得檔案識別(ino),取不到之檔案系統上備份殘留;④不存在之檔案目標只有一輪重試(本套件覆蓋與就位各一輪).裝置／磁碟區形式之原生改名仍須自寫,改用後是兩套流程並存;資料夾半邊只有②③之差異,改用須另寫檔名淨化且使 ino 取不到之檔案系統留下備份,同樣不改.
   - 改名失敗一律以 `chkFsResult(…, 'failed to replace fpTar')` 拋固定訊息之 `Error`(`code` 保留原生錯誤碼,訊息不帶路徑);**還原備份之失敗不得蓋過原錯誤**(還原呼叫只收結果物件、不檢查),備份留於目標同層.
   - 占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)之重試由 wsemi 函數為之(單一擁有者,本套件不疊加重試).
   - `\\?\Volume{…}` 與 `\\.\…` 形式之目標先經 `toDriveForm` 換算為磁碟機形式:wsemi 之改名、刪除視該二形式為受保護路徑而拒收.換算不到者(如磁碟區 GUID 路徑之根目錄下,`isDeviceForm`)改以原生 `fs.renameSync`(改版前之行為:寫得出,暫存與備份刪不掉而殘留),此為本套件唯一直接呼叫原生改名之處(B09).
   - posix 之目標名稱以字面 `\` 結尾者,改名為 wsemi 判定之受保護路徑而 reject(README〈Breaking changes〉).
 - 規則:暫存與備份名稱由 `genName(目標, 'tmp'|'old')` 產生(單一擁有者):`<目標名稱前段>.wzip-<tag>-<pid>-<時間>-<隨機碼>`,整個名稱之 UTF-8 位元組數不超過 255(目標名稱超長者取其前段,不切斷碼位,`headBytes`);殘留之辨識以名稱含 `.wzip-tmp-`／`.wzip-old-` 為準,唯一性由後綴提供.
 - 2026-12-06 起(排程第 951 項,裁1 甲)於上列機制之前後加檢查(R12):①目標之種類須與產物相同(壓縮目標為檔案、解壓目標為資料夾),不同則 reject,先於任何建立、刪除、改名與寫出;②實際落點(7z 補 `.7z` 後之產出檔名)於產出後、改名前另跑目標之位置與種類檢查;③`getTargetError` 之目標字串以 wsemi `chkPath` 判定(含 NUL 者先於建立上層資料夾即拒);④備份與暫存之刪除經 wsemi `fsDeleteFileSafe`／`fsDeleteFolderSafe` 並以 `chkFsResult` 檢查結果,刪除失敗不使已完成之取代變為失敗(備份與暫存殘留於目標同層,名稱含 `.wzip-old-`、`.wzip-tmp-`).
-- 對應測試:既有 `unit-mZip.test.mjs` TG01–TG08(TG04 改名失敗之固定訊息與 `code`)、ZF/ZD 系列;ER01/ER02/ER08 之失敗路徑;刪除接線 `unit-replaceTarget.test.mjs` RT23–RT25(`test/tools/wiringFsSafe.mjs`);占用、還原失敗、唯讀、裝置與 GUID 形式目標 `unit-busyTarget.test.mjs` B01–B09;長名稱 `unit-longName.test.mjs` L01–L06;R12 之各測試.
+- 對應測試:既有 `unit-mZip.test.mjs` TG01–TG08(TG04 改名失敗之固定訊息與 `code`)、ZF/ZD 系列;ER01/ER02/ER08 之失敗路徑;刪除接線 `unit-replaceTarget.test.mjs` RT23–RT25(`test/tools/wiringFsSafe.mjs`);占用、非占用類之覆蓋失敗、還原失敗、唯讀、裝置與 GUID 形式目標 `unit-busyTarget.test.mjs` B01–B11;長名稱 `unit-longName.test.mjs` L01–L06;R12 之各測試.
 
 ## R6 測試資料
 
@@ -65,7 +66,7 @@
 | level | 0、1、6、9、無效;null、數字字串 | EQ01、ER05、既有 ZF05/ZD09;IC08、IC09(R11) | 2–5、7–8(與已測同路徑) |
 | 檔案大小 | 0、1、256 KiB±1、512 KiB±1、1 MiB(±1)、3 MiB、64–384 MB、2 GiB+1、stat 回報 0 但有內容 | EQ/ED01/MEM/ED04/ED06 | 單項 ≥ 4 GiB(zip64,磁碟與時間成本,未測) |
 | 項目數 | 3000、66067(≥ 65535,zip64 中央目錄) | ED03、ED07(`WZIP_TEST_BIG=1`) | 數十萬項(`fsTreeFolder` 清單為 O(項目數),舊版同) |
-| 結構 | 根空資料夾、巢狀空資料夾、深層 12 層、3000 檔、中文與特殊字元檔名;來源內之連結(R13) | EQ02、ED02、ED03、既有 ZD03/ZD04;S01–S11(R13) | 指向檔案之真實符號連結(本機無建立權限,S08 略過,以 lstat 替身之 S07 代之) |
+| 結構 | 根空資料夾、巢狀空資料夾、深層 12 層、3000 檔、中文與特殊字元檔名;來源內之連結(R13) | EQ02、ED02、ED03、既有 ZD03/ZD04;S01–S16(R13) | 指向檔案之真實符號連結(本機無建立權限,S08 略過,以 lstat 替身之 S07 代之) |
 | 來源於壓縮期間變動 | 讀取中縮短 | ED05 | 增長(以開啟時大小為界)、原地改寫(非一致快照,已寫入 JSDoc) |
 | 失敗點 | 寫出中途、結束階段、讀取中途、開啟失敗、關閉失敗、列舉失敗、前置檢查、改名失敗 | ER01–ER12、既有 TG04 | 磁碟真滿(以 mock 寫出失敗代之)、行程被強制終止(暫存殘留,已寫入 JSDoc) |
 | 並發 | 單一、多目標同時、同一目標同時、同一來源且目標在來源內 | ER07、ER09 | 跨行程(replaceTarget 既有限制) |
@@ -76,12 +77,13 @@
 
 - 規格來源:主控裁定(2026-12-18,排程第 1324 項);跨套件規格〈輸入參數之檢測機制〉〇之一之 1(預設拒絕)、4(各入口一致);固定訊息不帶路徑(〈診斷輸出與遮罩〉).
 - 規則:`mZip.zipFolder`、`m7z.zipFolder` 一律於目標檢查之後、建立任何資料夾與寫出之前,經 `src/chkSrcLinks.mjs` 之 `getSrcLinkError(fpSrc)`(單一擁有者,由 `replaceTarget` 之第 5 引數 `chkSrc` 呼叫)檢查來源之全部層級;任一層含指向資料夾之連結(junction、目錄符號連結、掛載點型目錄連結)或懸空連結者 reject `invalid fpSrc: must not contain a link to a folder or a broken link`.指向檔案之連結不拒絕.來源本身為連結者由既有之來源種類檢查 reject(`path of source is not folder`).
-- 判定:列舉用 `fsTreeFolder`(目錄連結列為資料夾項而不走入、懸空連結列為檔案項);逐項 `lstat`,資料夾項以 `fsIsFolder`(不跟進連結)為假即是;檔案項為符號連結者 `statSync` 非檔案或拋錯即是.`lstat` 失敗者查上層資料夾之 `readdirSync(…, { withFileTypes: true })`:同名項仍在且標為連結即是(指向處不存在之掛載點型目錄連結,其 `lstat` 回 `ENOENT`);列舉後已消失或上層取不到者不判為連結.
+- 判定(2026-12-19 起,排程第 1366 項,改用 wsemi 之連結辨識):`fsTreeFolder(fpSrc, { useLinkKind: true })`(wsemi `^1.9.117`;目錄連結列出而不走入)逐項之 `linkKind`:`'folder'`、`'dangling'` 拒收;`'file'` 先 `lstatSync`(取不到即拒)再以 `statSync` 跟進,非一般檔案或拋錯者拒收;`'none'` 之資料夾項以 `fsIsFolder`(不跟進連結)複核,為假(實際位置判不出,wsemi 不走入其內容)者拒收;其他值(含缺 `linkKind`)拒收.補判不可省:wsemi 於目標判不出(`EPERM`)時歸 `'file'`,指向拒絕存取之資料夾之 junction(一般與掛載點型)皆為此值(2026-12-19 本機真實 ACL 實測);`lstat` 取不到而列舉認出之連結亦歸 `'file'`;僅判 `'folder'`、`'dangling'` 會收下(S12–S16 全紅).
+- 與改用前之判定差異(皆只能以替身造成,本機真實檔案系統未能產生;改用後為拒收):①`lstat` 成功而 `stat` 取不到之掛載點型 junction(改用前收下,其後於讀取時失敗);②`lstat` 取不到而列舉未標為連結之實體資料夾項(改用前收下,其內容靜默漏掉).
 - 盤點指令:`git grep -nE "getSrcLinkError|replaceTarget\(|fsTreeFolder\(" -- src`(`zipFolder` 兩入口皆須傳 `chkSrc`).
 - 站點全集(2026-12-18):`mZip.mjs` `zipFolder`(已套)、`m7z.mjs` `zipFolder`(已套);`zipFile` 之來源為單一檔案(`fsIsFile` 不跟進連結,連結即 `path of source is not file`),不適用.
 - 輸入空間表(來源內項目 × 入口;格內為處置與測試):
 
-  | 項目 | mZip／m7z `zipFolder` | 測試(兩入口各跑) |
+  | 項目 | mZip／m7z `zipFolder` | 測試(兩入口各跑;檔案連結與取不到狀態者以替身模擬) |
   |---|---|---|
   | 指向來源外、來源內(含成環)之 junction;深層 junction | reject,無副作用 | S01–S03 |
   | 懸空 junction | reject | S04 |
@@ -89,9 +91,13 @@
   | 來源本身為 junction(既有行為) | `path of source is not folder` | S06 |
   | 指向檔案之連結(lstat 替身) | 照收內容 | S07、S08(真實符號連結,本機略過) |
   | 列舉後已消失之項目(含其上層一併取不到) | 不判為連結 | S09、S11 |
+  | 指向處取不到狀態之 junction、檔案連結(`EPERM`) | reject | S12、S13 |
+  | 指向非一般檔案之檔案連結 | reject | S14 |
+  | 列舉標為連結而 `lstat` 取不到之項目(指向處為一般檔案) | reject | S16 |
+  | 實際位置判不出之子資料夾(`realpath` 失敗) | reject | S15(Windows) |
   | 列舉失敗(子資料夾讀不到) | 列舉之固定詞彙錯誤,寫出串流未開啟 | `unit-zipStream.test.mjs` ER08(寫出前) |
 
-- 已知限制:來源列舉於 mZip 共兩次(本檢查與寫出),耗時隨項目數增加;檢查與寫出之間來源可被他行程變動(其間新增之連結不被本次檢查涵蓋;與來源於壓縮期間變動之既有限制相同).同時含連結與讀不到之子資料夾者,回列舉之固定詞彙錯誤(兩者皆 reject).
+- 已知限制:本檢查對每個實體資料夾項核對兩次實際位置(wsemi 判 `linkKind` 一次、本函數之 `fsIsFolder` 一次;改用前只有後者),1020 資料夾＋1000 檔之夾具本檢查中位數 500 ms(改用前 383 ms;2026-12-19 本機);來源列舉於 mZip 共兩次(本檢查與寫出),耗時隨項目數增加;檢查與寫出之間來源可被他行程變動(其間新增之連結不被本次檢查涵蓋;與來源於壓縮期間變動之既有限制相同).同時含連結與讀不到之子資料夾者,回列舉之固定詞彙錯誤(兩者皆 reject).
 
 ## R14 項目名之反斜線:讀取端視為分隔,寫出端保留 posix 檔名字元
 

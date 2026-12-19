@@ -261,6 +261,131 @@ describe('srcLinks', function() {
                 await assertRejected(e, c)
             })
 
+            //wsemi判不出目標者(linkKind為'file')由本套件補判: 跟進後取不到狀態或非一般檔案者拒收. 指向無權限資料夾之junction亦歸'file', 照舊拒收
+            it('S12 指向處取不到狀態之junction時reject固定字串(以statSync替身模擬EPERM)', async function() {
+                let c = mkCase(cn('s12'))
+                mkJunction(path.resolve(c.ext), `${c.src}/linkdir`)
+                let fpLink = path.resolve(c.src, 'linkdir')
+                let stat0 = fs.statSync
+                let hit = 0
+                fs.statSync = (p, ...a) => {
+                    if (path.resolve(String(p)) === fpLink) {
+                        hit++
+                        throw Object.assign(new Error('mock denied'), { code: 'EPERM' })
+                    }
+                    return stat0(p, ...a)
+                }
+                try {
+                    await assertRejected(e, c)
+                }
+                finally {
+                    fs.statSync = stat0
+                }
+                assert.ok(hit > 0, 'stat stub not reached')
+            })
+
+            //檔案連結以lstat替身模擬(同S07): 目標取不到狀態(EPERM)、或跟進後非一般檔案者
+            for (let [id, desc, onStat] of [
+                ['s13', '取不到狀態', () => {
+                    throw Object.assign(new Error('mock denied'), { code: 'EPERM' })
+                }],
+                ['s14', '非一般檔案', (st) => {
+                    st.isFile = () => false
+                    return st
+                }],
+            ]) {
+                it(`${id.toUpperCase()} 指向檔案之連結其指向處${desc}時reject固定字串(以lstat與statSync替身)`, async function() {
+                    let c = mkCase(cn(id))
+                    let fpLinked = path.resolve(c.src, 'a.txt')
+                    let lstat0 = fs.lstatSync
+                    let stat0 = fs.statSync
+                    let hit = 0
+                    fs.lstatSync = (p, ...a) => {
+                        let st = lstat0(p, ...a)
+                        if (path.resolve(String(p)) === fpLinked) {
+                            st.isSymbolicLink = () => true
+                        }
+                        return st
+                    }
+                    fs.statSync = (p, ...a) => {
+                        if (path.resolve(String(p)) === fpLinked) {
+                            hit++
+                            return onStat(stat0(p, ...a))
+                        }
+                        return stat0(p, ...a)
+                    }
+                    try {
+                        await assertRejected(e, c)
+                    }
+                    finally {
+                        fs.lstatSync = lstat0
+                        fs.statSync = stat0
+                    }
+                    assert.ok(hit > 0, 'stat stub not reached')
+                })
+            }
+
+            //列舉標為連結而lstat取不到者: 跟進後為一般檔案亦拒收(連結本身取不到即無從確認). 僅替換lstatSync與帶withFileTypes之readdirSync
+            it('S16 列舉標為連結而lstat取不到之項目, 其指向處為一般檔案時reject固定字串', async function() {
+                let c = mkCase(cn('s16'))
+                let fpLinked = path.resolve(c.src, 'a.txt')
+                let dirLinked = path.resolve(c.src)
+                let lstat0 = fs.lstatSync
+                let readdir0 = fs.readdirSync
+                let hit = 0
+                fs.lstatSync = (p, ...a) => {
+                    if (path.resolve(String(p)) === fpLinked) {
+                        hit++
+                        throw Object.assign(new Error('mock denied'), { code: 'EPERM' })
+                    }
+                    return lstat0(p, ...a)
+                }
+                fs.readdirSync = (p, o) => {
+                    let r = readdir0(p, o)
+                    if (o && o.withFileTypes && path.resolve(String(p)) === dirLinked) {
+                        for (let d of r) {
+                            if (d.name === 'a.txt') {
+                                d.isSymbolicLink = () => true
+                            }
+                        }
+                    }
+                    return r
+                }
+                try {
+                    await assertRejected(e, c)
+                }
+                finally {
+                    fs.lstatSync = lstat0
+                    fs.readdirSync = readdir0
+                }
+                assert.ok(hit > 0, 'lstat stub not reached')
+            })
+
+            //實際位置判不出之資料夾: wsemi不走入其內容(其下是否含連結未經檢查), 照舊拒收
+            it('S15子資料夾之實際位置判不出時reject固定字串(以realpathSync.native替身模擬EPERM)', async function() {
+                if (process.platform !== 'win32') {
+                    this.skip()
+                }
+                let c = mkCase(cn('s15'))
+                let fpSub = path.resolve(c.src, 'sub')
+                let native0 = fs.realpathSync.native
+                let hit = 0
+                fs.realpathSync.native = (p, ...a) => {
+                    if (path.resolve(String(p)) === fpSub) {
+                        hit++
+                        throw Object.assign(new Error('mock denied'), { code: 'EPERM' })
+                    }
+                    return native0(p, ...a)
+                }
+                try {
+                    await assertRejected(e, c)
+                }
+                finally {
+                    fs.realpathSync.native = native0
+                }
+                assert.ok(hit > 0, 'realpath stub not reached')
+            })
+
             it('S08 指向檔案之真實符號連結照跟隨收其內容', async function() {
                 let c = mkCase(cn('s08'))
                 try {

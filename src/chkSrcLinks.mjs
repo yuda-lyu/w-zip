@@ -1,5 +1,4 @@
 import fs from 'fs'
-import path from 'path'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 
@@ -8,47 +7,32 @@ import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 let MSG_SRC_LINK = 'invalid fpSrc: must not contain a link to a folder or a broken link'
 
 
-//isLinkEntry, lstat取不到之項目於上層資料夾之列舉是否仍在且標為連結: 指向處不存在之掛載點型目錄連結其lstat回ENOENT, 只能由列舉辨識
-//列舉後已消失者(如並行壓縮之暫存)列舉內亦無, 不判為連結, 由讀取時回報
-function isLinkEntry(p) {
-    try {
-        let name = path.basename(p)
-        return fs.readdirSync(path.dirname(p), { withFileTypes: true }).some((d) => d.name === name && d.isSymbolicLink())
+//isBadLink, 列舉項目(fsTreeFolder以opt.useLinkKind回傳之{ path, isFolder, linkKind })是否須拒收
+//linkKind: 'folder'目錄連結(junction、目錄符號連結、掛載點型目錄連結; 列出而不走入, 內容會靜默漏掉)與'dangling'懸空連結者拒收; 'file'指向檔案之連結照跟隨並收其內容, 'none'非連結
+//兩種wsemi判不出者由本函數補判而拒收:
+//  'file'而連結本身取不到(lstat)、跟進後取不到狀態或非一般檔案: wsemi於目標判不出(如無權限之EPERM)時一律歸'file', 指向無權限資料夾之junction亦在其中;
+//    lstat取不到而以上層列舉認出之連結亦歸'file', 連結本身無從確認
+//  'none'之資料夾而實際位置判不出(如realpath失敗): wsemi不走入其內容, 其下是否含連結未經檢查
+function isBadLink({ path: p, isFolder, linkKind }) {
+    if (linkKind === 'file') {
+        try {
+            fs.lstatSync(p)
+            return !fs.statSync(p).isFile()
+        }
+        catch (err) {
+            return true
+        }
     }
-    catch (err) {
-        return false //上層資料夾亦已取不到
+    if (linkKind !== 'none') {
+        return true //'folder'、'dangling'
     }
+    return isFolder && !fsIsFolder(p) //fsIsFolder不跟進連結, 實際位置可判定之實體資料夾才為true
 }
 
 
-//isBadLink, 列舉項目(fsTreeFolder之{ path, isFolder })是否為指向資料夾之連結(junction、目錄符號連結、掛載點型目錄連結)或懸空連結; 指向檔案之連結不屬之(照跟隨並收其內容)
-//fsTreeFolder以statSync判種類且不走入目錄連結: 目錄連結列為資料夾項而其內容靜默漏掉, 懸空連結列為檔案項
-function isBadLink({ path: p, isFolder }) {
-    let st
-    try {
-        st = fs.lstatSync(p)
-    }
-    catch (err) {
-        return isLinkEntry(p)
-    }
-    if (isFolder) {
-        return !fsIsFolder(p) //fsIsFolder不跟進連結, 實體資料夾才為true
-    }
-    if (!st.isSymbolicLink()) {
-        return false
-    }
-    try {
-        return !fs.statSync(p).isFile()
-    }
-    catch (err) {
-        return true //懸空或循環
-    }
-}
-
-
-//getSrcLinkError, 來源資料夾fpSrc之任一層有上述連結者回傳固定訊息, 否則回傳空字串
+//getSrcLinkError, 來源資料夾fpSrc之任一層有上述項目者回傳固定訊息, 否則回傳空字串
 function getSrcLinkError(fpSrc) {
-    return fsTreeFolder(fpSrc).some(isBadLink) ? MSG_SRC_LINK : ''
+    return fsTreeFolder(fpSrc, { useLinkKind: true }).some(isBadLink) ? MSG_SRC_LINK : ''
 }
 
 

@@ -28,9 +28,9 @@ registerHooks({
 })
 
 globalThis.__wzipListed = []
-globalThis.__wzipTree = [
-    { path: path.join(fdRoot, 'd'), isFolder: true },
-    { path: path.join(fdRoot, 'd', 'f.txt'), isFolder: false },
+globalThis.__wzipTree = [ //linkKind同wsemi之fsTreeFolder於opt.useLinkKind時逐項必帶(src/chkSrcLinks.mjs依此判定)
+    { path: path.join(fdRoot, 'd'), isFolder: true, linkKind: 'none' },
+    { path: path.join(fdRoot, 'd', 'f.txt'), isFolder: false, linkKind: 'none' },
 ]
 
 //import, 須於掛鉤註冊後載入
