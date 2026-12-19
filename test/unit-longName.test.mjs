@@ -158,6 +158,63 @@ describe('longName', function() {
         assert.strict.deepEqual(listWzip(fd), [])
     })
 
+    //refHead, 新舊對拍之參考算法(改版前之自寫實作): 自頭依碼位累加UTF-8位元組數, 超過n即停
+    let refHead = (s, n) => {
+        let out = ''
+        let size = 0
+        for (let c of s) {
+            size += Buffer.byteLength(c)
+            if (size > n) {
+                break
+            }
+            out += c
+        }
+        return out
+    }
+
+    it('L07 暫存名之目標名部分逐值同改版前之逐碼位算法(R5): 恰等於上限、上限±1、多位元組跨界線、組合字元、孤立代理碼元、長中文與emoji', async function() {
+        let fd = `${fdTmp}/l07`
+        fs.mkdirSync(fd, { recursive: true })
+        //後綴位元組數為31+行程id位數(隨機碼6碼), 故目標名之上限為224-行程id位數; 各名稱之界線落在上限附近(隨機碼偶短於6碼時只使界線位移, 參考算法仍以實際後綴計)
+        let n = 224 - String(process.pid).length
+        let heads = [
+            'a'.repeat(n - 5), //加.zip後恰n-1位元組
+            'a'.repeat(n - 4), //恰n
+            'a'.repeat(n - 3), //n+1
+            'a'.repeat(n - 1) + '中', //3位元組跨界線
+            'a'.repeat(n - 3) + '中', //3位元組恰填滿
+            'a'.repeat(n - 2) + '😀', //4位元組跨界線
+            'a'.repeat(n - 1) + 'é', //組合字元之基底與附加符號跨界線(以碼位為界)
+            'a'.repeat(n - 2) + '\uD800', //孤立高代理以3位元組計
+            'a'.repeat(n - 2) + '\uDC00', //孤立低代理以3位元組計
+            '\uDC00\uD800'.repeat(37) + 'a',
+            '中'.repeat(84),
+            '😀'.repeat(60),
+            '👨‍👩‍👧'.repeat(12),
+        ]
+        let nCut = 0
+        let nKeep = 0
+        for (let [i, head] of heads.entries()) {
+            let name = `${head}.zip`
+            let fp = `${fd}/${name}`
+            let temps = await recordTemps(() => wz.mZip.zipFile(fpSrc, fp))
+            assert.strict.equal(temps.length, 1)
+            let stem = temps[0].slice(0, temps[0].lastIndexOf('.wzip-tmp-'))
+            let suffix = temps[0].slice(stem.length)
+            let exp = refHead(name, 255 - Buffer.byteLength(suffix))
+            assert.strict.equal(stem, exp, `案${i}`)
+            if (exp === name) {
+                nKeep++
+            }
+            else {
+                nCut++
+            }
+            fs.rmSync(fp)
+        }
+        assert.ok(nCut >= 8 && nKeep >= 1, `須同時有截短與不截短之案(截短${nCut}, 原樣${nKeep})`)
+        assert.strict.deepEqual(listWzip(fd), [])
+    })
+
     //既有行為之邊界案(改版前後皆通過)
     it('L06 超過名稱上限(256字元)之目標reject且無暫存殘留', async function() {
         let fd = `${fdTmp}/l06`

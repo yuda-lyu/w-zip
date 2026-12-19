@@ -11,6 +11,7 @@ import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsRenameFolderSafe from 'wsemi/src/fsRenameFolderSafe.mjs'
+import strleft from 'wsemi/src/strleft.mjs'
 
 
 //MSG_REPLACE, 以產物取代目標失敗之固定訊息(不帶路徑; Error之code保留原生錯誤碼)
@@ -29,26 +30,12 @@ function removeQuiet(p, isFolder) {
 }
 
 
-//headBytes, 取字串s之前段使其UTF-8位元組數不超過n, 不切斷碼位
-function headBytes(s, n) {
-    let out = ''
-    let size = 0
-    for (let c of s) {
-        size += Buffer.byteLength(c)
-        if (size > n) {
-            break
-        }
-        out += c
-    }
-    return out
-}
-
-
 //genName, 產生目標同層之暫存或備份名稱(含.wzip-以利辨識)
-//目標名稱加後綴超過255個UTF-8位元組者, 目標名稱先取前段(同wsemi之genTmpFilePath之作法), 否則長檔名之目標無法建立暫存; NTFS之名稱上限為255個UTF-16單位、ext4為255位元組, 位元組數不小於單位數故以位元組計; 唯一性由後綴之行程pid、時間與隨機碼提供
+//目標名稱加後綴超過255個UTF-8位元組者, 目標名稱先取前段(wsemi之strleft以opt.byUtf8Bytes取UTF-8位元組數不超過上限之最長前段, 不切斷碼位; 後綴遠短於255位元組, 上限恆為正), 否則長檔名之目標無法建立暫存; NTFS之名稱上限為255個UTF-16單位、ext4為255位元組, 位元組數不小於單位數故以位元組計; 唯一性由後綴之行程pid、時間與隨機碼提供
 function genName(fp, tag) {
     let suffix = `.wzip-${tag}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    return path.join(path.dirname(fp), `${headBytes(path.basename(fp), 255 - Buffer.byteLength(suffix))}${suffix}`)
+    let head = strleft(path.basename(fp), 255 - Buffer.byteLength(suffix), { byUtf8Bytes: true })
+    return path.join(path.dirname(fp), `${head}${suffix}`)
 }
 
 

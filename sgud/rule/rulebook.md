@@ -49,9 +49,10 @@
   - 占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)之重試由 wsemi 函數為之(單一擁有者,本套件不疊加重試).
   - `\\?\Volume{…}` 與 `\\.\…` 形式之目標先經 `toDriveForm` 換算為磁碟機形式:wsemi 之改名、刪除視該二形式為受保護路徑而拒收.換算不到者(如磁碟區 GUID 路徑之根目錄下,`isDeviceForm`)改以原生 `fs.renameSync`(改版前之行為:寫得出,暫存與備份刪不掉而殘留),此為本套件唯一直接呼叫原生改名之處(B09).
   - posix 之目標名稱以字面 `\` 結尾者,改名為 wsemi 判定之受保護路徑而 reject(README〈Breaking changes〉).
-- 規則:暫存與備份名稱由 `genName(目標, 'tmp'|'old')` 產生(單一擁有者):`<目標名稱前段>.wzip-<tag>-<pid>-<時間>-<隨機碼>`,整個名稱之 UTF-8 位元組數不超過 255(目標名稱超長者取其前段,不切斷碼位,`headBytes`);殘留之辨識以名稱含 `.wzip-tmp-`／`.wzip-old-` 為準,唯一性由後綴提供.
+- 規則:暫存與備份名稱由 `genName(目標, 'tmp'|'old')` 產生(單一擁有者):`<目標名稱前段>.wzip-<tag>-<pid>-<時間>-<隨機碼>`,整個名稱之 UTF-8 位元組數不超過 255(目標名稱超長者取其前段,不切斷碼位;截短經 wsemi `strleft` 之 `opt.byUtf8Bytes`,本套件不自寫截短迴圈;上限 `255 - 後綴位元組數` 恆為正,後綴不逾 41 位元組——`strleft` 對負數之上限回整串,呼叫端不得傳入);殘留之辨識以名稱含 `.wzip-tmp-`／`.wzip-old-` 為準,唯一性由後綴提供.
 - 2026-12-06 起(排程第 951 項,裁1 甲)於上列機制之前後加檢查(R12):①目標之種類須與產物相同(壓縮目標為檔案、解壓目標為資料夾),不同則 reject,先於任何建立、刪除、改名與寫出;②實際落點(7z 補 `.7z` 後之產出檔名)於產出後、改名前另跑目標之位置與種類檢查;③`getTargetError` 之目標字串以 wsemi `chkPath` 判定(含 NUL 者先於建立上層資料夾即拒);④備份與暫存之刪除經 wsemi `fsDeleteFileSafe`／`fsDeleteFolderSafe` 並以 `chkFsResult` 檢查結果,刪除失敗不使已完成之取代變為失敗(備份與暫存殘留於目標同層,名稱含 `.wzip-old-`、`.wzip-tmp-`).
-- 對應測試:既有 `unit-mZip.test.mjs` TG01–TG08(TG04 改名失敗之固定訊息與 `code`)、ZF/ZD 系列;ER01/ER02/ER08 之失敗路徑;刪除接線 `unit-replaceTarget.test.mjs` RT23–RT25(`test/tools/wiringFsSafe.mjs`);占用、非占用類之覆蓋失敗、還原失敗、唯讀、裝置與 GUID 形式目標 `unit-busyTarget.test.mjs` B01–B11;長名稱 `unit-longName.test.mjs` L01–L06;R12 之各測試.
+- 對應測試:既有 `unit-mZip.test.mjs` TG01–TG08(TG04 改名失敗之固定訊息與 `code`)、ZF/ZD 系列;ER01/ER02/ER08 之失敗路徑;刪除接線 `unit-replaceTarget.test.mjs` RT23–RT25(`test/tools/wiringFsSafe.mjs`);占用、非占用類之覆蓋失敗、還原失敗、唯讀、裝置與 GUID 形式目標 `unit-busyTarget.test.mjs` B01–B11;長名稱 `unit-longName.test.mjs` L01–L07(L07 為截短結果與逐碼位參考算法逐值對拍);R12 之各測試.
+- 盤點指令:`git grep -nE "byUtf8Bytes|Buffer\.byteLength\(c\)|for \(let c of" -- src`(截短只此一處經 `strleft`,不應出現自寫之逐碼位累加).
 
 ## R6 測試資料
 
@@ -254,3 +255,9 @@
 - 對應測試:`test/unit-targetKind.test.mjs` TK01–TK13(m7z 之目標種類與 NUL 之拒絕先於起 7z,未安裝 7-Zip 時 TK01、TK04、TK05、TK10、TK11 之 m7z 列亦執行;TK02、TK03、TK06–TK09、TK12、TK13 須 7-Zip),`test/unit-replaceTarget.test.mjs` RT17(NUL)、RT22(includeSelf 接線)、RT23–RT25(刪除接線;`test/tools/wiringFsSafe.mjs`);指令 `npx mocha --no-parallel test/unit-targetKind.test.mjs test/unit-replaceTarget.test.mjs --timeout 180000`.
 - 變異:`node test/tools/mutateReplaceTarget.mjs M34,M35,M36,M37,M38,M39,M40,M41,M42,M43`(2026-12-06 全數轉紅:M34 入口拿掉種類檢查→TK01、TK11、M35 落點拿掉種類檢查→TK08、M36 落點拿掉位置檢查→TK06、TK07、M37 資料夾不認→TK03、M38 解壓目標為檔案時放行→TK04、TK11、M39 連結視為不存在→TK01、TK05、M40 NUL 回到 typeof→TK10、M41 備份刪除一律用資料夾函數→RT23–RT25、M42 刪除不檢查結果→RT23–RT25、M43 暫存不清除→TK02、TK03、TK06–TK09);續輪新增 M44–M49、M58–M61(別名,見 R10:PA01–PA11)與 M50–M53(7z 補名落點之排除,MZ21).
 - 已知限制:①清理(備份與暫存之刪除)失敗時殘留於目標同層(名稱含 `.wzip-old-`、`.wzip-tmp-`),不使呼叫失敗(JSDoc 已載行程被強制終止時同);②種類檢查與改名之間有極短空窗(落點於產出後另檢一次以縮小之,不排除他行程於其間放入項目,replaceTarget 既有限制:跨行程);③壓縮目標若為「指向檔案之連結」亦被拒(連結不被取代;舊版會以產出之檔案取代該連結),與其他連結同處理;④路徑別名之位置判定已於 2026-12-06(續輪)補上(R10:字面與實體路徑各判一次),原限制消除;⑤`m7z` 目標無副檔名且位於來源內時之排除樣式已改以補名後之實際落點組成(R10 `getLanding`、`inFrame`;MZ21、PA09),原限制消除;⑥`getLanding` 之補名規則(目標檔名不含 `.` 時補 `.7z`)為對 7-Zip 26.01 之實測,非 7z 之公開承諾,7z 升版若改變規則,MZ21 會轉紅(落點之位置與種類檢查不依賴此預測,以產出後之實際檔名為準,故預測失誤只影響排除樣式,不致刪除來源);⑦`realPathOf` 與改名之間有極短空窗(他行程於其間把連結指向他處),與②同屬跨行程之既有限制.
+
+## 變更紀錄
+
+| 日期 | 項 | 內容 | 行為改變 |
+|---|---|---|---|
+| 2026-12-19 | 第 1370 項下游 | R5:暫存與備份名之目標名前段由自寫 `headBytes` 改經 wsemi `strleft` 之 `opt.byUtf8Bytes`(1.9.118 起),刪自寫函數 | 無(呼叫端範圍內新舊逐值相同) |
