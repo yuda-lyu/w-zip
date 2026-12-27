@@ -350,20 +350,15 @@ describe('pathAlias', function() {
             }
         }
 
-        //expectUnreadable, 呼叫須以固定訊息(不帶路徑)reject並帶原錯誤碼(m7z.unzip之reject為字串, 只有訊息), 且夾具整個樹(含連結)逐位元不變
+        //expectUnreadable, 呼叫須以固定訊息(不帶路徑)reject並帶原錯誤碼, 且夾具整個樹(含連結)逐位元不變
         let expectUnreadable = async (c, label, hit, code, fun) => {
             let before = snapOf(c.base)
             let { r, hits } = await withRealFail(hit, code, fun)
             assert.ok(hits >= 1, `${label}: 注入未命中`)
             assert.ok(r.err !== undefined, `${label}: 應reject`)
-            if (typeof r.err === 'string') {
-                assert.strict.equal(r.err, `Error: ${MSG_STATE}`, label)
-            }
-            else {
-                assert.ok(r.err instanceof Error, label)
-                assert.strict.equal(r.err.message, MSG_STATE, label)
-                assert.strict.equal(r.err.code, code, label)
-            }
+            assert.ok(r.err instanceof Error, label)
+            assert.strict.equal(r.err.message, MSG_STATE, label)
+            assert.strict.equal(r.err.code, code, label)
             assert.strict.deepEqual(snapOf(c.base), before, `${label}: 夾具(含來源)須逐位元不變`)
         }
 

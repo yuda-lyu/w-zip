@@ -285,7 +285,7 @@ describe('busyTarget', function() {
             assert.strict.deepEqual(listWzip(c.fd).filter((v) => v.includes('.wzip-old-')), [])
         })
 
-        it('B07 m7z.unzip之目標被占用時reject字串含固定訊息且不帶路徑', async function() {
+        it('B07 m7z.unzip之目標被占用時reject固定訊息之Error(不帶路徑)並帶原錯誤碼, 同其他入口', async function() {
             if (!has7z()) {
                 this.skip()
             }
@@ -303,7 +303,9 @@ describe('busyTarget', function() {
             finally {
                 fs.closeSync(fd)
             }
-            assert.strict.equal(err, `Error: ${MSG}`)
+            assert.ok(err instanceof Error, String(err))
+            assert.strict.equal(err.message, MSG)
+            assert.ok(['EPERM', 'EBUSY', 'EACCES'].includes(err.code), String(err.code))
             assert.strict.deepEqual(listWzip(c.fd), [])
         })
 

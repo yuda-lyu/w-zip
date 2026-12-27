@@ -404,13 +404,9 @@ describe('targetKind', function() {
             }
         }
 
-        //chkErr, 斷言reject為固定訊息(不帶路徑)且帶原錯誤碼; m7z.unzip之reject為字串(既有通道), 只有訊息
+        //chkErr, 斷言reject為固定訊息(不帶路徑)且帶原錯誤碼
         let chkErr = (name, r, msg, code) => {
             assert.ok(r.err !== undefined, `${name}: 應reject`)
-            if (name === 'm7z.unzip') {
-                assert.strict.equal(r.err, `Error: ${msg}`, name)
-                return
-            }
             assert.ok(r.err instanceof Error, name)
             assert.strict.equal(r.err.message, msg, name)
             assert.strict.equal(r.err.code, code, name)

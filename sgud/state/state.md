@@ -40,6 +40,7 @@
 - 檔案識別、解壓項目同一位置、還原與殘留(R10、R16、R5、R4b、R13)之驗證(2026-12-26,wsemi 1.9.124,7-Zip 26.01):其後以 `npm test` 跑全套:357 passing、0 failing、10 pending(3 案待 wsemi 1.9.128,其餘為本機權限、平台或大檔開關所限);逐檔結果——`unit-pathAlias` 30、`unit-targetKind` 29、`unit-replaceTarget` 31、`unit-busyTarget` 18、`unit-longName` 22、`unit-m7z` 45、`unit-mZip` 53、`unit-inputCheck` 13、`unit-srcLinks` 36、`unit-zipStream` 26、`unit-entryName` 5、`unit-zipRead` 49 案通過,0 失敗,10 案略過(8 案同上,PA23、S19 只在 posix 成立);變異 M1–M147 全數轉紅(M58、M104 初次存活,補 PA30 與 PA24 之格後轉紅);其後 `src/placeEntry.mjs` 與 `mZip.unzip` 再改(原名之比對、資料夾項之略過),改後重跑者為 `unit-longName`、`unit-srcLinks`、`unit-srcState` 以外之各檔(皆 0 失敗)與變異 M126–M152(皆轉紅;M133 因該次改動一度存活,MZ23 補試寫次數之斷言後轉紅).Linux(離線容器,Node 24):PA23–PA29、S19–S21 於現行原始碼 10 案皆通過,於改動前之原始碼除對照案 PA26 外 9 案皆轉紅;`unit-mZip` 之 UZ07、UZ10–UZ17 於分大小寫之磁碟 9 案皆通過.ESLint(`src`、`test`)0 錯誤.
 
 - wsemi 1.9.128 之驗證(2026-12-26,以其發布前之編譯複本代換,7-Zip 26.01,逐檔執行):全部 13 個測試檔 361 passing、0 failing、7 pending(SS01、SS02、TK26 有執行;略過者為本機權限、平台或大檔開關所限);`src` 不須改.
+- `m7z.unzip` 之失敗改與其他入口相同(R5)之驗證(2026-12-27,wsemi 1.9.128,7-Zip 26.01):`npm test` 361 passing、0 failing、7 pending;改回轉為字串者使 9 案轉紅(TK14、TK16、PA12、B07 等).
 
 ## 已知缺口與待辦
 

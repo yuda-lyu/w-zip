@@ -142,6 +142,7 @@
 
 | 日期 | 項 | 內容 | 行為改變 |
 |---|---|---|---|
+| 2026-12-27 | `m7z.unzip` 之失敗 | R5:檔案操作之失敗原樣交回 `Error`,不轉為字串 | 有(README〈Breaking changes〉):原為字串,現為 `Error`(帶 `code`、`leftovers`);固定訊息與 7z 之失敗仍為字串 |
 | 2026-12-26 | wsemi 1.9.128 之目標名稱 | R12 已知限制⑧:Windows 上其他程式開不了之目標名稱由 wsemi 之改名函數拒收,程式不改;新增 TK26(早於 1.9.128 者略過) | 有(README〈Breaking changes〉):原照常寫出,改為 reject `failed to replace fpTar` |
 | 2026-12-26 | 同一檔之別名 | R10:位置判定另加檔案識別(`fsIsSameFile`)之比對,來源以原字串取識別;新增 PA23–PA29、M98–M105 | 有(README〈Breaking changes〉):原認不出之別名、目標為來源之硬連結者 reject `unsafe fpTar` |
 | 2026-12-26 | 解壓項目同一位置 | 新增 R16;`m7z.unzip` 解壓前以 7z 列出項目 | 有(同上):不同項目落在同一位置者(含原名不同而正規化後同名者)、`mZip.unzip` 之沒有名稱之檔案項改為 reject;沒有名稱之資料夾項照舊略過 |
