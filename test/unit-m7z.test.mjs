@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
 import wz from '../src/WZip.mjs'
-import { exe7zDefault, has7z, run7z, makeZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, getRejection, errMsg, treeOf, sha, assertSameTree, withTimeout } from './tools/helpers.mjs'
+import { exe7zDefault, has7z, run7z, makeZip, makeItemsZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, getRejection, errMsg, treeOf, sha, assertSameTree, withTimeout } from './tools/helpers.mjs'
 
 
 describe('m7z', function() {
@@ -408,6 +408,104 @@ describe('m7z', function() {
                 fs.writeFileSync(`${fdTmp}/mz14.zip`, await makeDupZip())
                 await withTimeout(wz.m7z.unzip(`${fdTmp}/mz14.zip`, `${fdTmp}/mz14Out`), 20000)
                 assert.strict.equal(fs.readFileSync(`${fdTmp}/mz14Out/dup1.txt`, 'utf8'), 'second')
+            })
+
+            //規格: R16「名稱不同而於磁碟上為同一位置之兩個檔案項, 或同一位置既有檔案項又有資料夾項者, 於解壓前以項目清單判定而reject固定字串(同mZip.unzip), 既有目標不變」(7z自身以後者靜默取代前者)
+            it('MZ22 名稱不同而為同一位置之項目時reject固定字串, 既有目標不變', async function() {
+                this.timeout(60000)
+                for (let [id, names, rename] of [
+                    ['檔名只差大小寫', ['Name.txt', 'name.txt'], []],
+                    ['資料夾名只差大小寫', ['Dir/a.txt', 'dir/a.txt'], []],
+                    ['非ASCII字母只差大小寫', ['\u00c9.txt', '\u00e9.txt'], []],
+                    ['空資料夾後檔案', ['same/', 'same'], []],
+                    ['空資料夾後檔案只差大小寫', ['same/', 'Same'], []],
+                    ['檔案後其下之項目', ['same', 'same/x.txt'], []],
+                    ['其下之項目後檔案', ['same/x.txt', 'same'], []],
+                    ['檔案後其下深層之項目只差大小寫', ['Same', 'same/d/x.txt'], []],
+                    ['點段', ['x.txt', 'a/x.txt'], [['a/x.txt', './x.txt']]],
+                    ['上層段', ['x.txt', 'aa/x.txt'], [['aa/x.txt', '../x.txt']]],
+                    ['7z改寫後相同之字元', ['a1b', 'a2b'], [['a1b', 'a?b'], ['a2b', 'a_b']]],
+                    ['7z改寫後相同之尾端點', ['t.txt1', 't.txt2'], [['t.txt1', 't.txt.'], ['t.txt2', 't.txt_']]],
+                    ['7z改寫後相同之保留名', ['aaa.txt', '_aux.txt'], [['aaa.txt', 'AUX.txt']]],
+                    ['7z改寫後相同之控制字元', ['a1b', 'a_b'], [['a1b', 'a\u0001b']]],
+                    ['名稱為點之檔案', ['a', '_'], [['a', '.']]],
+                ]) {
+                    let fd = `${fdTmp}/mz22/${id}`
+                    fs.mkdirSync(`${fd}/out`, { recursive: true })
+                    fs.writeFileSync(`${fd}/out/old.txt`, 'original')
+                    fs.writeFileSync(`${fd}/in.zip`, await makeItemsZip(names, rename))
+                    assert.strict.equal(await getRejection(wz.m7z.unzip(`${fd}/in.zip`, `${fd}/out`)), 'invalid fpSrc: must not contain different entries for the same location', id)
+                    assert.strict.deepEqual(treeOf(fd), ['in.zip', 'out/', 'out/old.txt'], id)
+                    assert.strict.equal(fs.readFileSync(`${fd}/out/old.txt`, 'utf8'), 'original', id)
+                }
+            })
+
+            //規格: 同MZ22; 7z列出時7z格式與tar各以不同欄位標示資料夾
+            it('MZ25 7z格式與tar之壓縮檔含同一位置之項目時reject固定字串, 既有目標不變', async function() {
+                this.timeout(60000)
+                for (let ext of ['7z', 'tar']) {
+                    for (let [id, from, to] of [['檔名只差大小寫', 'other.txt', 'name.txt'], ['資料夾與檔案', 'other.txt', 'same']]) {
+                        let fd = path.resolve(fdTmp, 'mz25', ext, id)
+                        fs.mkdirSync(`${fd}/s/same`, { recursive: true })
+                        fs.mkdirSync(`${fd}/out`)
+                        fs.writeFileSync(`${fd}/s/Name.txt`, 'n1')
+                        fs.writeFileSync(`${fd}/s/other.txt`, 'n2')
+                        fs.writeFileSync(`${fd}/out/old.txt`, 'original')
+                        assert.strict.equal(run7z(['a', `${fd}/in.${ext}`, `${fd}/s/same`, `${fd}/s/Name.txt`, `${fd}/s/other.txt`, '-y']).code, 0, id)
+                        assert.strict.equal(run7z(['rn', `${fd}/in.${ext}`, from, to, '-y']).code, 0, id)
+                        assert.strict.equal(await getRejection(wz.m7z.unzip(`${fd}/in.${ext}`, `${fd}/out`)), 'invalid fpSrc: must not contain different entries for the same location', `${ext} ${id}`)
+                        assert.strict.deepEqual(treeOf(`${fd}/out`), ['old.txt'], id)
+                        assert.strict.deepEqual(fs.readdirSync(fd).sort(), [`in.${ext}`, 'out', 's'], id)
+                    }
+                }
+            })
+
+            //規格: 同上之對照: 不致遺失者照常解壓, 內容與7-Zip直接解壓相同(完全同名者以最後一筆為準; 只差大小寫之上層資料夾合併; './'為打包工作目錄者常見之根資料夾項)
+            it('MZ23 名稱相近而不致遺失之項目照常解壓, 結果同7-Zip直接解壓', async function() {
+                this.timeout(60000)
+                //末欄probes: 規格R16「不含可疑者之壓縮檔不寫任何檔案」, 於輸出資料夾試寫(試寫後移除該資料夾)之次數, 只有可能相同而含檔案項者為1
+                for (let [id, names, rename, probes] of [
+                    ['完全同名', ['Name1.txt', 'Name2.txt'], [['Name2.txt', 'Name1.txt']], 0],
+                    ['上層資料夾只差大小寫', ['Dir/a.txt', 'dir/b.txt', 'DIR/'], [], 0],
+                    ['重複之資料夾項', ['dd1/', 'dd2/', 'dd1/a.txt'], [['dd2/', 'dd1/']], 0],
+                    ['根資料夾項(兩種寫法)', ['q/', 'zzz/', 'a/x.txt'], [['q/', './'], ['zzz/', '././'], ['a/x.txt', './x.txt']], 0],
+                    ['字母大寫後相同而磁碟上不同', ['\u00df.txt', 'ss.txt'], [], 1],
+                    ['組合字元與預組字元', ['\u00e9.txt', 'e\u0301.txt'], [], 1],
+                    ['斜線與反斜線', ['q/x.txt', 'q/y.txt'], [['q/y.txt', 'q\\x.txt']], 0],
+                ]) {
+                    let fd = path.resolve(fdTmp, 'mz23', id)
+                    fs.mkdirSync(fd, { recursive: true })
+                    fs.writeFileSync(`${fd}/in.zip`, await makeItemsZip(names, rename))
+                    assert.strict.equal(run7z(['x', `${fd}/in.zip`, `-o${fd}/exp`, '-y']).code, 0, id)
+                    let rm0 = fs.rmSync
+                    let n = 0
+                    fs.rmSync = (p, ...args) => {
+                        n += /\.wzip-tmp-[^\\/]+[\\/]out$/.test(p) ? 1 : 0
+                        return rm0(p, ...args)
+                    }
+                    try {
+                        await wz.m7z.unzip(`${fd}/in.zip`, `${fd}/out`)
+                    }
+                    finally {
+                        fs.rmSync = rm0
+                    }
+                    assertSameTree(`${fd}/exp`, `${fd}/out`)
+                    assert.strict.equal(n, probes, id)
+                }
+            })
+
+            //規格: 同MZ22; 項目名經加密之壓縮檔(7z格式之-mhe)以給定之密碼列出, 有誤者照常reject而不等待輸入
+            it('MZ24 項目名經加密之壓縮檔以密碼解壓, 密碼錯誤或未給時reject且不卡住', async function() {
+                this.timeout(60000)
+                let fd = path.resolve(fdTmp, 'mz24')
+                fs.mkdirSync(fd, { recursive: true })
+                assert.strict.equal(run7z(['a', `${fd}/in.7z`, path.resolve(fdSrc), `-p${pw}`, '-mhe=on', '-y']).code, 0)
+                await withTimeout(wz.m7z.unzip(`${fd}/in.7z`, `${fd}/out`, { pw }), 20000)
+                assertSameTree(fdSrc, `${fd}/out/srcTree`)
+                for (let opt of [{ pw: 'wrong' }, {}]) {
+                    assert.match(errMsg(await withTimeout(getRejection(wz.m7z.unzip(`${fd}/in.7z`, `${fd}/bad`, opt)), 20000)), /password/i)
+                    assert.ok(!fs.existsSync(`${fd}/bad`))
+                }
             })
 
             //規格: JSDoc opt.level「0為不壓縮而9為最高壓縮」

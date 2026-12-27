@@ -4,6 +4,7 @@ import crypto from 'crypto'
 import assert from 'assert'
 import { execFileSync } from 'child_process'
 import { fileURLToPath } from 'url'
+import strCompareForVersion from 'wsemi/src/strCompareForVersion.mjs'
 import { configure, ZipWriter, ZipReader, BlobReader, Uint8ArrayReader, Uint8ArrayWriter, TextReader } from '@zip.js/zip.js'
 
 
@@ -18,6 +19,15 @@ let exe7zDefault = 'C:\\Program Files\\7-Zip\\7z.exe'
 //has7z, 是否可執行7z相關測試(Windows且預設位置已安裝7-Zip), 同既有7z.test.mjs僅於Windows執行
 function has7z() {
     return process.platform === 'win32' && fs.existsSync(exe7zDefault)
+}
+
+
+//isWsemiBefore, 已安裝之wsemi是否早於版本ver(讀其package.json), 供須待wsemi某版之修正才成立之案自行略過
+function isWsemiBefore(ver) {
+    let { version } = JSON.parse(fs.readFileSync(fileURLToPath(import.meta.resolve('wsemi/package.json')), 'utf8'))
+    let r = strCompareForVersion(version, ver)
+    assert.ok(r !== null, `invalid version: ${version}, ${ver}`)
+    return r < 0
 }
 
 
@@ -41,6 +51,26 @@ async function makeZip(items, opt = {}) {
         await zw.add(name, reader)
     }
     return zw.close()
+}
+
+
+//makeItemsZip, 以zip.js依序產製壓縮檔, names為項目名陣列, 以'/'結尾者為資料夾項(無內容), 其餘為檔案項(內容為'c'加序號); rename為[寫入時之名稱, 實際名稱]陣列(同長度), 用以造出寫入端不允許或會視為重複之名稱
+//時間固定且不寫延伸時間欄, 使各次產物逐位元相同: 否則時間欄之位元組可能恰與待換之短名稱相同(例如單一字元), 依執行時刻偶爾多命中
+async function makeItemsZip(names, rename = []) {
+    let zw = new ZipWriter(new Uint8ArrayWriter(), { level: 0, lastModDate: new Date(2020, 0, 1), extendedTimestamp: false })
+    for (let [i, name] of names.entries()) {
+        if (name.endsWith('/')) {
+            await zw.add(name, undefined, { directory: true })
+        }
+        else {
+            await zw.add(name, new TextReader(`c${i}`))
+        }
+    }
+    let u8 = await zw.close()
+    for (let [from, to] of rename) {
+        u8 = replaceName(u8, from, to)
+    }
+    return u8
 }
 
 
@@ -413,8 +443,10 @@ function withTimeout(p, ms) {
 export {
     exe7zDefault,
     has7z,
+    isWsemiBefore,
     run7z,
     makeZip,
+    makeItemsZip,
     replaceName,
     makeSlipZip,
     makeDupZip,

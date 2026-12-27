@@ -214,7 +214,7 @@ describe('busyTarget', function() {
         }
 
         //換算不到磁碟機形式者(目標直接位於磁碟區GUID根或'\\.\C:\'根; fs.realpathSync.native拋EISDIR, 2026-12-18實測)以替身重現; 改版前以原生改名, 成功但暫存與備份刪不掉而殘留
-        //解壓目標用不存在之資料夾: 既有資料夾直接位於該等根者, wsemi之fsIsFolder無從判定而拒收, 改版前即如此
+        //解壓目標用不存在之資料夾: 既有資料夾直接位於該等根者, wsemi之fsGetEntryKind無從判定其種類(核對目錄連結時上層解不出)而以讀不到狀態reject, 不作為本案之目標
         for (let form of ['磁碟區GUID', '裝置命名空間']) {
             it(`B09 ${form}形式換算不到磁碟機形式之目標(壓縮檔與解壓資料夾)照改版前成功寫出`, async function() {
                 let c = mkCase(`b09-${form === '磁碟區GUID' ? 'guid' : 'dev'}`)
@@ -252,6 +252,37 @@ describe('busyTarget', function() {
             assert.strict.deepEqual(err && err.message, MSG)
             assert.ok(['EPERM', 'EBUSY', 'EACCES'].includes(err.code), String(err.code))
             assert.strict.deepEqual(fs.readFileSync(c.fp, 'utf8'), 'existing')
+        })
+
+        //規格: R15「單檔目標以硬連結還原」; 換算不到磁碟機形式者備份名亦須刪去(wsemi之刪除函數不收該形式), 還原後不留備份, 唯讀屬性不變
+        it('B12 換算不到磁碟機形式之檔案目標就位失敗時還原且不留備份, 唯讀屬性不變', async function() {
+            let c = mkCase('b12')
+            let drive = path.parse(path.resolve(c.fd)).root
+            let guid = execFileSync('mountvol', [drive, '/L'], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).trim()
+            if (!guid.startsWith('\\\\?\\Volume{')) {
+                this.skip()
+            }
+            let fdForm = path.join(guid, path.relative(drive, path.resolve(c.fd)))
+            fs.chmodSync(c.fp, 0o444)
+            let rename0 = fs.renameSync
+            fs.renameSync = (a, b) => {
+                if (path.basename(String(b)) === 'out.zip' && !String(a).includes('.wzip-old-')) {
+                    throw Object.assign(new Error('mock'), { code: 'EXDEV' })
+                }
+                return rename0(a, b)
+            }
+            let err
+            try {
+                err = await withUnconvertible(fdForm, () => getRejection(wz.mZip.zipFile(fpSrc, `${fdForm}\\out.zip`)))
+            }
+            finally {
+                fs.renameSync = rename0
+            }
+            assert.strict.deepEqual([err.message, err.code], [MSG, 'EXDEV'])
+            assert.strict.equal(fs.readFileSync(c.fp, 'utf8'), 'existing')
+            assert.strict.equal(fs.statSync(c.fp).mode & 0o200, 0, '唯讀屬性須不變')
+            fs.chmodSync(c.fp, 0o666)
+            assert.strict.deepEqual(listWzip(c.fd).filter((v) => v.includes('.wzip-old-')), [])
         })
 
         it('B07 m7z.unzip之目標被占用時reject字串含固定訊息且不帶路徑', async function() {
@@ -306,7 +337,8 @@ describe('busyTarget', function() {
 
     })
 
-    //還原失敗不得蓋過原始錯誤: 以renameSync替身令「產物就位」拋EXDEV、「備份還原」拋ENOSPC(皆非占用類, 不重試), reject之code須為EXDEV
+    //還原失敗不得蓋過原始錯誤: 以renameSync替身令「產物就位」拋EXDEV、「備份還原」拋ENOSPC(皆非占用類, 不重試), reject之code須為EXDEV; 檔案目標以硬連結還原(R15), 故linkSync同樣拋ENOSPC才造得出「還原失敗」
+    //規格: R5「失敗而備份或暫存清不掉者, 錯誤帶leftovers(絕對路徑之陣列)」
     describe('還原失敗', function() {
 
         for (let [label, isFolder] of [['檔案目標', false], ['資料夾目標', true]]) {
@@ -333,15 +365,24 @@ describe('busyTarget', function() {
                     }
                     return rename0(a, b)
                 }
+                let link0 = fs.linkSync
+                fs.linkSync = (a, b) => {
+                    if (path.resolve(String(b)) === path.resolve(fpTar)) {
+                        throw fail('ENOSPC')
+                    }
+                    return link0(a, b)
+                }
                 let err
                 try {
                     err = await getRejection(fun())
                 }
                 finally {
                     fs.renameSync = rename0
+                    fs.linkSync = link0
                 }
                 assert.strict.equal(err.message, MSG)
                 assert.strict.equal(err.code, 'EXDEV')
+                assert.strict.deepEqual(err.leftovers, listWzip(c.fd).map((v) => path.resolve(c.fd, v)))
                 assert.ok(!fs.existsSync(fpTar))
                 let olds = listWzip(c.fd).filter((v) => v.includes('.wzip-old-'))
                 assert.strict.equal(olds.length, 1)

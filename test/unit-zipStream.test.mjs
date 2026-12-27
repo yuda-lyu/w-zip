@@ -536,7 +536,7 @@ describe('zipStream', function() {
             assert.strict.deepEqual(fs.readdirSync(fd), [])
         })
 
-        //規格: 同上; 加入項目之過程發生壓縮器以外之錯誤(如列舉來源資料夾失敗, 壓縮器未中止寫入串流)時, 仍須reject且關閉寫入串流, 不得永不結束
+        //規格: 同上; 加入項目之過程發生壓縮器以外之錯誤(如列舉來源資料夾失敗, 壓縮器未中止寫入串流)時, 仍須reject且關閉寫入串流, 不得永不結束; 訊息為讀不到來源之固定訊息並帶錯誤碼, 不帶路徑(R15)
         //來源資料夾列舉2次: 寫出前之來源連結檢查(失敗時不開寫入串流)與寫出中之列舉(失敗時寫入串流須關閉)
         for (let [label, failAt, streams] of [['寫出前之來源檢查', 1, [0, 0]], ['寫出中', 2, [1, 1]]]) {
             it(`ER08 列舉來源資料夾失敗(${label})時reject, 寫入串流已關閉或未開啟, 既有目標不變, 暫存清除`, async function() {
@@ -548,7 +548,7 @@ describe('zipStream', function() {
                 let n = 0
                 fs.readdirSync = (p, ...args) => {
                     if (path.resolve(String(p)) === path.resolve(fdIn) && ++n === failAt) {
-                        throw new Error('mock readdir failure')
+                        throw Object.assign(new Error(`mock readdir failure '${p}'`), { code: 'EPERM' })
                     }
                     return readdir0(p, ...args)
                 }
@@ -560,7 +560,7 @@ describe('zipStream', function() {
                     fs.readdirSync = readdir0
                 }
                 assert.strict.equal(n, failAt, 'readdir count')
-                assert.match(errMsg(st.error), /mock readdir failure/)
+                assert.strict.deepEqual([errMsg(st.error), st.error.code], ['can not read the state of fpSrc', 'EPERM'])
                 assert.strict.deepEqual([st.opened, st.closed], streams, '寫入串流開啟/關閉數')
                 assert.strict.equal(fs.readFileSync(fpTar, 'utf8'), 'existing')
                 assert.strict.deepEqual(listWzip(fd), [])

@@ -8,7 +8,7 @@ import { makeZip, replaceName, getRejection, treeOf } from './tools/helpers.mjs'
 
 
 //規格來源: 主控派工zp1324缺陷Zd5(項目名含'\'時unzip與readZip、listEntries行為不一致)、Zd6(posix之檔名含'\'被拆成子資料夾)
-//posix情形以test/tools/posixProbe.mjs於獨立行程模擬(僅替換src/mZip.mjs之path), Windows情形直接驗
+//posix情形以test/tools/posixProbe.mjs於獨立行程模擬(僅替換src/mZip.mjs與src/placeEntry.mjs之path), Windows情形直接驗
 describe('entryName', function() {
 
     let fdTmp = './test/_tmp/entryName'

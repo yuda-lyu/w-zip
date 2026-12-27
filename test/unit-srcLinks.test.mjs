@@ -3,7 +3,7 @@ import path from 'path'
 import assert from 'assert'
 import { execFileSync } from 'child_process'
 import wz from '../src/WZip.mjs'
-import { has7z, getRejection, errMsg, snapOf, zipEntries, run7z } from './tools/helpers.mjs'
+import { has7z, getRejection, errMsg, snapOf, zipEntries, run7z, withTimeout } from './tools/helpers.mjs'
 
 
 //規格來源: 主控派工zp1324缺陷Zd2(來源含資料夾連結時壓縮回成功而內容靜默漏掉)、Zd3(來源含懸空連結時整批reject原生錯誤帶路徑)與主控裁定:
@@ -13,6 +13,7 @@ describe('srcLinks', function() {
 
     let fdTmp = './test/_tmp/srcLinks'
     let MSG = 'invalid fpSrc: must not contain a link to a folder or a broken link'
+    let MSG_STATE = 'can not read the state of fpSrc'
 
     //listWzip, 列出資料夾內暫存或備份(名稱含.wzip-)之項目
     let listWzip = (fd) => fs.readdirSync(fd).filter((v) => v.includes('.wzip-'))
@@ -74,24 +75,114 @@ describe('srcLinks', function() {
         catch (err) {}
     })
 
-    //assertRejected, 壓縮須reject固定字串且不帶路徑, 既有目標不變, 目標上層不被建立, 無暫存殘留
-    let assertRejected = async (e, c) => {
+    //assertRejected, 壓縮須reject固定字串且不帶路徑, 既有目標不變, 目標上層不被建立, 無暫存殘留; unreadable有給(錯誤碼, 可為undefined)者須為讀不到之Error(訊息MSG_STATE, 帶該碼)而非固定字串
+    let assertRejected = async (e, c, unreadable) => {
+        let check = (err) => {
+            if (unreadable === undefined) {
+                assert.strict.equal(err, MSG)
+                return
+            }
+            assert.ok(err instanceof Error, String(err))
+            assert.strict.deepEqual([err.message, err.code], [MSG_STATE, unreadable.code])
+        }
         let tag = e.is7z ? '7z' : 'zip'
         //既有目標
         let fp = `${c.fd}/out-${tag}.${e.ext}`
         fs.writeFileSync(fp, 'existing')
         let before = snapOf(c.fd)
         let err = await getRejection(e.fun(c.src, fp))
-        assert.strict.equal(err, MSG)
+        check(err)
         assert.ok(!errMsg(err).includes(path.resolve(fdTmp)))
         assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'existing')
         assert.strict.deepEqual(snapOf(c.fd), before)
         assert.strict.deepEqual(listWzip(c.fd), [])
         //目標上層資料夾不存在時亦不建立(拒絕先於任何副作用)
         let fdParent = `${c.fd}/newParent-${tag}`
-        assert.strict.equal(await getRejection(e.fun(c.src, `${fdParent}/x.${e.ext}`)), MSG)
+        check(await getRejection(e.fun(c.src, `${fdParent}/x.${e.ext}`)))
         assert.ok(!fs.existsSync(fdParent))
     }
+
+    //拒絕先於起7z, 未安裝7-Zip時m7z.zipFolder亦執行
+    describe('來源含檔案與資料夾以外之項目', function() {
+
+        let MSG_OTHER = 'invalid fpSrc: must not contain an item other than files and folders'
+
+        //assertOther, 壓縮須reject固定字串且不帶路徑, 既有目標不變, 目標上層不被建立, 無暫存殘留; ms為上限(開啟FIFO會永久等待)
+        let assertOther = async (label, e, c) => {
+            let fp = `${c.fd}/out-${e.ext}.${e.ext}`
+            fs.writeFileSync(fp, 'existing')
+            let names = fs.readdirSync(c.fd)
+            for (let tar of [fp, `${c.fd}/newParent-${e.ext}/x.${e.ext}`]) {
+                assert.strict.equal(await getRejection(withTimeout(e.fun(c.src, tar), 5000)), MSG_OTHER, label)
+            }
+            assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'existing', label)
+            assert.strict.deepEqual(fs.readdirSync(c.fd), names, `${label}: 不得建立任何項目`)
+        }
+
+        //規格: R13「來源任一層含檔案與資料夾以外之項目(FIFO、socket、裝置)者於建暫存前拒絕, 訊息固定不帶路徑」(開啟FIFO會等待寫入端而永不結束)
+        it('S19 來源含FIFO時兩個入口皆reject固定字串且不等待(posix)', async function() {
+            if (process.platform === 'win32') {
+                this.skip() //Windows之資料夾內沒有FIFO; 判定本身見S20
+            }
+            for (let [label, e] of Object.entries(entries)) {
+                let c = mkCase(`s19-${e.ext}`)
+                execFileSync('mkfifo', [`${c.src}/sub/pipe`])
+                await assertOther(label, e, c)
+            }
+        })
+
+        //規格: 同S19; 以lstat替身使a.txt既非檔案、資料夾亦非連結, 各平台皆驗得到判定本身
+        it('S20 來源項目之種類為其他時兩個入口皆reject固定字串(以lstat替身)', async function() {
+            for (let [label, e] of Object.entries(entries)) {
+                let c = mkCase(`s20-${e.ext}`)
+                let fpOther = path.resolve(c.src, 'a.txt')
+                let lstat0 = fs.lstatSync
+                let hit = 0
+                fs.lstatSync = (p, ...a) => {
+                    let st = lstat0(p, ...a)
+                    if (path.resolve(String(p)) === fpOther) {
+                        hit++
+                        st.isFile = () => false
+                        st.isDirectory = () => false
+                        st.isSymbolicLink = () => false
+                    }
+                    return st
+                }
+                try {
+                    await assertOther(label, e, c)
+                }
+                finally {
+                    fs.lstatSync = lstat0
+                }
+                assert.ok(hit >= 2, `${label}: lstat stub not reached`)
+            }
+        })
+
+        //規格: R15「讀不到者不歸入任何種類」: 項目之種類讀不到時為讀不到來源之固定訊息並帶錯誤碼, 不說成其他種類亦不放行; 只攔種類之複核, 列舉照常
+        it('S21 來源項目之種類讀不到時兩個入口皆reject讀不到之固定訊息並帶錯誤碼(以替身)', async function() {
+            for (let [label, e] of Object.entries(entries)) {
+                let c = mkCase(`s21-${e.ext}`)
+                let fpHit = path.resolve(c.src, 'a.txt')
+                let lstat0 = fs.lstatSync
+                let hit = 0
+                fs.lstatSync = (p, ...a) => {
+                    if (path.resolve(String(p)) === fpHit && /at isOther /.test(new Error('site').stack)) {
+                        hit++
+                        throw Object.assign(new Error(`mock denied '${p}'`), { code: 'EBUSY' })
+                    }
+                    return lstat0(p, ...a)
+                }
+                try {
+                    await assertRejected(e, c, { code: 'EBUSY' })
+                }
+                finally {
+                    fs.lstatSync = lstat0
+                }
+                assert.strict.equal(hit, 2, `${label}: stub`)
+            }
+        })
+
+    })
 
     for (let [label, e] of Object.entries(entries)) {
 
@@ -361,8 +452,8 @@ describe('srcLinks', function() {
                 assert.ok(hit > 0, 'lstat stub not reached')
             })
 
-            //實際位置判不出之資料夾: wsemi不走入其內容(其下是否含連結未經檢查), 照舊拒收
-            it('S15子資料夾之實際位置判不出時reject固定字串(以realpathSync.native替身模擬EPERM)', async function() {
+            //實際位置判不出之資料夾: 其下是否含連結未經檢查, 一律拒收, 且為讀不到而不得說成含連結. wsemi 1.9.128起於列舉時拋錯, 之前列為資料夾而不走入, 由本套件複核, 兩者之結果須相同
+            it('S15 子資料夾之實際位置判不出時reject讀不到之固定訊息並帶錯誤碼(以realpathSync.native替身模擬EPERM)', async function() {
                 if (process.platform !== 'win32') {
                     this.skip()
                 }
@@ -378,12 +469,81 @@ describe('srcLinks', function() {
                     return native0(p, ...a)
                 }
                 try {
-                    await assertRejected(e, c)
+                    await assertRejected(e, c, { code: 'EPERM' })
                 }
                 finally {
                     fs.realpathSync.native = native0
                 }
                 assert.ok(hit > 0, 'realpath stub not reached')
+            })
+
+            //規格: 來源之列舉失敗即讀不到(R15): 固定訊息之Error帶系統錯誤碼, 不得說成含連結, 亦不帶路徑
+            it('S17 列舉來源資料夾或其子資料夾失敗時reject讀不到之固定訊息並帶錯誤碼(以readdirSync替身)', async function() {
+                for (let [i, [rel, code]] of [['.', 'EPERM'], ['sub', 'EPERM'], ['sub', 'EMFILE'], ['sub', undefined]].entries()) {
+                    let c = mkCase(cn(`s17-${i}`))
+                    let fdFail = path.resolve(c.src, rel)
+                    let readdir0 = fs.readdirSync
+                    let hit = 0
+                    fs.readdirSync = (p, ...a) => {
+                        if (path.resolve(String(p)) === fdFail && /fsTreeFolder/.test(new Error('site').stack)) { //只攔列舉來源者, 夾具之比對照常
+                            hit++
+                            throw Object.assign(new Error(`mock denied '${p}'`), code === undefined ? {} : { code })
+                        }
+                        return readdir0(p, ...a)
+                    }
+                    try {
+                        await assertRejected(e, c, { code })
+                    }
+                    finally {
+                        fs.readdirSync = readdir0
+                    }
+                    assert.strict.equal(hit, 2, `${rel} ${code}: readdir stub`)
+                }
+            })
+
+            //規格: R13「列舉後之複核讀不到者為讀不到之固定訊息, 確定不是實體資料夾者(已為連結或已不存在)才為連結之固定字串」; 只攔複核(isBadLink)內之呼叫, 列舉照常
+            it('S18 列舉後之複核讀不到子資料夾時reject讀不到之固定訊息並帶錯誤碼, 確定不是實體資料夾者為連結之固定字串(以替身)', async function() {
+                for (let [i, [method, rel, code, unreadable]] of [
+                    ['lstatSync', 'sub', 'EPERM', true],
+                    ['lstatSync', 'sub', 'EBUSY', true],
+                    ['lstatSync', 'sub', 'EMFILE', true],
+                    ['native', 'sub', 'EPERM', true],
+                    ['native', '.', 'EBUSY', true], //上層之實際位置只於Windows核對
+                    ['lstatSync', 'sub', 'ENOENT', false],
+                    ['lstatSync', 'sub', 'link', false],
+                ].entries()) {
+                    if (rel === '.' && process.platform !== 'win32') {
+                        continue
+                    }
+                    let label = `${method} ${rel} ${code}`
+                    let c = mkCase(cn(`s18-${i}`))
+                    let fpHit = path.resolve(c.src, rel)
+                    let holder = method === 'native' ? fs.realpathSync : fs
+                    let fun0 = holder[method]
+                    let hit = 0
+                    holder[method] = (p, ...a) => {
+                        if (path.resolve(String(p)) !== fpHit || !/at isBadLink /.test(new Error('site').stack)) {
+                            return fun0(p, ...a)
+                        }
+                        hit++
+                        if (code === 'link') {
+                            let st = fun0(p, ...a)
+                            st.isSymbolicLink = () => true
+                            return st
+                        }
+                        throw Object.assign(new Error(`mock denied '${p}'`), { code })
+                    }
+                    try {
+                        await assertRejected(e, c, unreadable ? { code } : undefined)
+                    }
+                    catch (err) {
+                        throw new Error(`${label}: ${err.message}`, { cause: err })
+                    }
+                    finally {
+                        holder[method] = fun0
+                    }
+                    assert.strict.equal(hit, 2, `${label}: stub`)
+                }
             })
 
             it('S08 指向檔案之真實符號連結照跟隨收其內容', async function() {

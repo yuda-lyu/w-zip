@@ -1,10 +1,11 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
-import { execFileSync } from 'child_process'
+import { execFileSync, spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import wz from '../src/WZip.mjs'
-import { has7z, run7z, makeZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, findFalseAcceptPassword, getRejection, errMsg, treeOf, sha, assertSameTree } from './tools/helpers.mjs'
+import { ZipWriter, Uint8ArrayWriter, TextReader } from '@zip.js/zip.js'
+import { has7z, run7z, makeZip, makeItemsZip, replaceName, makeSlipZip, makeDupZip, buildSrcTree, zipEntries, findFalseAcceptPassword, getRejection, errMsg, treeOf, sha, assertSameTree } from './tools/helpers.mjs'
 
 
 describe('mZip', function() {
@@ -580,6 +581,140 @@ describe('mZip', function() {
             fs.writeFileSync(fp, await makeDupZip())
             await wz.mZip.unzip(fp, `${fdTmp}/uz07Out`)
             assert.strict.equal(fs.readFileSync(`${fdTmp}/uz07Out/dup1.txt`, 'utf8'), 'second')
+        })
+
+        let MSG_SAME = 'invalid fpSrc: must not contain different entries for the same location'
+        let MSG_NAME = 'invalid fpSrc: must not contain an entry without a name'
+
+        //expectEntryError, 解壓須reject固定字串, 既有目標資料夾不變, 無暫存或備份
+        let expectEntryError = async (id, u8, msg) => {
+            let fd = `${fdTmp}/entries/${id}`
+            fs.mkdirSync(`${fd}/out`, { recursive: true })
+            fs.writeFileSync(`${fd}/out/old.txt`, 'original')
+            fs.writeFileSync(`${fd}/in.zip`, u8)
+            assert.strict.equal(await getRejection(wz.mZip.unzip(`${fd}/in.zip`, `${fd}/out`)), msg, id)
+            assert.strict.deepEqual(treeOf(fd), ['in.zip', 'out/', 'out/old.txt'], id)
+            assert.strict.equal(fs.readFileSync(`${fd}/out/old.txt`, 'utf8'), 'original', id)
+        }
+
+        //規格: R16「解壓縮時同一位置既有檔案項又有資料夾項(含他項之上層)者, 不論先後皆於取代目標之前reject固定字串, 既有目標不變」
+        it('UZ11 同一位置既有檔案項又有資料夾項時不論先後皆reject, 既有目標不變', async function() {
+            for (let [id, names] of [
+                ['檔案後資料夾', ['same', 'same/']],
+                ['資料夾後檔案', ['same/', 'same']],
+                ['檔案後其下之項目', ['same', 'same/x.txt']],
+                ['檔案後其下深層之項目', ['same', 'same/d/x.txt']],
+                ['檔案後其下之資料夾', ['same', 'same/d/']],
+                ['其下之項目後檔案', ['same/x.txt', 'same']],
+            ]) {
+                await expectEntryError(id, await makeItemsZip(names), MSG_SAME)
+            }
+        })
+
+        //makeNoNameZip, 產製只含一個名稱為空之項目之壓縮檔, text為undefined者為資料夾項
+        let makeNoNameZip = async (text) => {
+            let zw = new ZipWriter(new Uint8ArrayWriter(), { level: 0 })
+            let reader = text === undefined ? undefined : new TextReader(text)
+            await zw.add('ph', reader, { directory: text === undefined, encodeText: (v) => (v.startsWith('ph') ? new Uint8Array() : undefined) })
+            return zw.close()
+        }
+
+        //規格: R16「沒有名稱之檔案項(名稱為空, 或正規化後即輸出資料夾本身)於取代目標之前reject固定字串」
+        it('UZ12 檔案項之名稱為空或即輸出資料夾本身時reject, 既有目標不變', async function() {
+            await expectEntryError('空名稱', await makeNoNameZip('text'), MSG_NAME)
+            await expectEntryError('兩個點段', await makeItemsZip(['b.txt', 'qqq'], [['qqq', './.']]), MSG_NAME)
+            await expectEntryError('反斜線', await makeItemsZip(['b.txt', 'qqq'], [['qqq', '.\\.']]), MSG_NAME)
+        })
+
+        //規格: R16「資料夾項即輸出資料夾本身者略過, 其餘項目照常解出」
+        it('UZ15 資料夾項之名稱為空或即輸出資料夾本身時略過, 其餘項目照常解出', async function() {
+            let fd = `${fdTmp}/uz15`
+            for (let [id, u8, tree] of [
+                ['點加斜線', await makeItemsZip(['b.txt', 'q/', 'd/c.txt'], [['q/', './']]), ['b.txt', 'd/', 'd/c.txt']],
+                ['兩個點段', await makeItemsZip(['qqq/', 'b.txt'], [['qqq/', '././']]), ['b.txt']],
+                ['反斜線', await makeItemsZip(['q/', 'b.txt'], [['q/', '.\\']]), ['b.txt']],
+                ['空名稱', await makeNoNameZip(), []],
+                ['只有點加斜線', await makeItemsZip(['q/'], [['q/', './']]), []],
+            ]) {
+                fs.mkdirSync(`${fd}/${id}/out`, { recursive: true })
+                fs.writeFileSync(`${fd}/${id}/out/old.txt`, 'original')
+                fs.writeFileSync(`${fd}/${id}/in.zip`, u8)
+                await wz.mZip.unzip(`${fd}/${id}/in.zip`, `${fd}/${id}/out`)
+                assert.strict.deepEqual(treeOf(`${fd}/${id}/out`), tree, id)
+            }
+        })
+
+        //規格: 同UZ15; 於資料夾內打包目前資料夾('.')之工具, 其壓縮檔以'./'項起首而各項名稱皆帶'./'
+        it('UZ16 打包目前資料夾所得之壓縮檔照常解出全部項目(Windows內建之tar.exe, 及同一配置之自組壓縮檔)', async function() {
+            let fd = `${fdTmp}/uz16`
+            fs.mkdirSync(`${fd}/src/sub`, { recursive: true })
+            fs.writeFileSync(`${fd}/src/a.txt`, 'c1')
+            fs.writeFileSync(`${fd}/src/sub/b.txt`, 'c3')
+            fs.writeFileSync(`${fd}/made.zip`, await makeItemsZip(['z/', 'a/a.txt', 'a/sub/', 'a/sub/b.txt'], [['z/', './'], ['a/a.txt', './a.txt'], ['a/sub/b.txt', './sub/b.txt'], ['a/sub/', './sub/']]))
+            let ids = ['made']
+            let exe = path.join(process.env.SystemRoot || '', 'System32/tar.exe')
+            if (process.platform === 'win32' && fs.existsSync(exe)) { //無此程式之環境只驗自組者
+                let r = spawnSync(exe, ['-a', '-cf', path.resolve(`${fd}/tar.zip`), '.'], { cwd: path.resolve(`${fd}/src`), windowsHide: true, encoding: 'utf8' })
+                assert.strict.equal(r.status, 0, r.stderr)
+                ids.push('tar')
+            }
+            for (let id of ids) {
+                assert.strict.deepEqual((await wz.mZip.listEntries(`${fd}/${id}.zip`)).map((e) => e.filename).sort(), ['./', './a.txt', './sub/', './sub/b.txt'], id) //前提: 含'./'項
+                await wz.mZip.unzip(`${fd}/${id}.zip`, `${fd}/out-${id}`)
+                assertSameTree(`${fd}/src`, `${fd}/out-${id}`)
+            }
+        })
+
+        //規格: R16「原名不同而正規化後同名之兩個檔案項reject固定字串」, 「原名逐字相同而重複者以最後一筆為準」; 檔案項與資料夾項以正規化後之名稱判定, 不論原名
+        it('UZ17 檔案項之原名不同而正規化後同名者reject; 原名逐字相同者以最後一筆為準', async function() {
+            for (let [id, names, rename] of [
+                ['斜線後反斜線', ['q/x.txt', 'q/y.txt'], [['q/y.txt', 'q\\x.txt']]],
+                ['反斜線後斜線', ['q/y.txt', 'q/x.txt'], [['q/y.txt', 'q\\x.txt']]],
+                ['同名兩筆後反斜線', ['q/x.txt', 'q/y.txt', 'q/z.txt'], [['q/y.txt', 'q/x.txt'], ['q/z.txt', 'q\\x.txt']]],
+                ['反斜線後同名兩筆', ['q/z.txt', 'q/x.txt', 'q/y.txt'], [['q/y.txt', 'q/x.txt'], ['q/z.txt', 'q\\x.txt']]],
+                ['檔案後反斜線資料夾', ['a/b', 'a/c/'], [['a/c/', 'a\\b\\']]],
+                ['反斜線資料夾後檔案', ['a/c/', 'a/b'], [['a/c/', 'a\\b\\']]],
+                ['點段後無點段', ['b/a', 'a'], [['b/a', './a']]],
+                ['無點段後點段', ['a', 'b/a'], [['b/a', './a']]],
+            ]) {
+                await expectEntryError(id, await makeItemsZip(names, rename), MSG_SAME)
+            }
+            let fd = `${fdTmp}/uz17`
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(`${fd}/in.zip`, await makeItemsZip(['q/y.txt', 'k.txt', 'q/z.txt'], [['q/y.txt', 'q\\x.txt'], ['q/z.txt', 'q\\x.txt']]))
+            await wz.mZip.unzip(`${fd}/in.zip`, `${fd}/out`)
+            assert.strict.deepEqual(treeOf(`${fd}/out`), ['k.txt', 'q/', 'q/x.txt'])
+            assert.strict.equal(fs.readFileSync(`${fd}/out/q/x.txt`, 'utf8'), 'c2')
+        })
+
+        //規格: R16「名稱第一次出現之檔案項, 其位置已有項目者於取代目標之前reject固定字串」: 只差大小寫之兩項於不分大小寫之磁碟為同一位置(後者會靜默蓋掉前者); 分大小寫之磁碟則各自寫出
+        it('UZ13 名稱不同而於磁碟上為同一位置之兩個檔案項時reject; 分大小寫之磁碟則各自寫出', async function() {
+            fs.mkdirSync(`${fdTmp}/entries`, { recursive: true })
+            fs.writeFileSync(`${fdTmp}/entries/CaseProbe`, '')
+            let noCase = fs.existsSync(`${fdTmp}/entries/caseprobe`)
+            for (let [id, names] of [['檔名', ['Name.txt', 'name.txt']], ['資料夾名', ['Dir/a.txt', 'dir/a.txt']]]) {
+                if (noCase) {
+                    await expectEntryError(id, await makeItemsZip(names), MSG_SAME)
+                    continue
+                }
+                fs.writeFileSync(`${fdTmp}/entries/${id}.zip`, await makeItemsZip(names))
+                await wz.mZip.unzip(`${fdTmp}/entries/${id}.zip`, `${fdTmp}/entries/${id}`)
+                assert.strict.deepEqual(names.map((v) => fs.readFileSync(`${fdTmp}/entries/${id}/${v}`, 'utf8')), ['c0', 'c1'], id)
+            }
+            await expectEntryError('點段', await makeItemsZip(['x.txt', 'a/x.txt'], [['a/x.txt', './x.txt']]), MSG_SAME) //'./x.txt'與'x.txt'
+        })
+
+        //規格: R16對照: 名稱完全相同而重複者照舊以最後一筆為準(見UZ07); 資料夾項重複, 或上層資料夾只差大小寫而其下檔案不同者照常
+        it('UZ14 重複之資料夾項與上層只差大小寫之不同檔案照常解壓', async function() {
+            let fd = `${fdTmp}/uz14`
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(`${fd}/a.zip`, await makeItemsZip(['dd1/', 'dd2/', 'dd1/a.txt', 'DD1/b.txt'], [['dd2/', 'dd1/']]))
+            await wz.mZip.unzip(`${fd}/a.zip`, `${fd}/out`)
+            assert.strict.equal(fs.readFileSync(`${fd}/out/dd1/a.txt`, 'utf8'), 'c2')
+            assert.strict.equal(fs.readFileSync(`${fd}/out/DD1/b.txt`, 'utf8'), 'c3')
+            fs.writeFileSync(`${fd}/b.zip`, await makeItemsZip(['x1.txt', 'x2.txt', 'x3.txt'], [['x2.txt', 'x1.txt'], ['x3.txt', 'x1.txt']]))
+            await wz.mZip.unzip(`${fd}/b.zip`, `${fd}/out`)
+            assert.strict.equal(fs.readFileSync(`${fd}/out/x1.txt`, 'utf8'), 'c2')
         })
 
         //規格: JSDoc「解出內容會驗證CRC32」(與readEntry一致), 資料損毀或可通過驗證位元組之錯誤密碼須reject而非寫出錯誤內容

@@ -6,8 +6,9 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
 import readOpt from './readOpt.mjs'
-import replaceTarget, { isSameOrInside, inFrame } from './replaceTarget.mjs'
+import replaceTarget, { isSameOrInside, inFrame, listTempFrames } from './replaceTarget.mjs'
 import getSrcLinkError from './chkSrcLinks.mjs'
+import createPlacer, { MSG_ENTRY_SAME } from './placeEntry.mjs'
 
 
 /**
@@ -158,24 +159,99 @@ function m7z() {
     }
 
 
-    //getExcludes, 目標位於來源資料夾內時, 以7z之排除參數排除暫存資料夾與既有目標(與先刪除目標再壓縮之結果相同); 既有目標為補名後之實際落點(getLanding), 且以實體路徑判定其是否位於來源內(目標或來源以連結等別名寫法給定時亦同), 排除樣式以來源之字面寫法表達(inFrame)
-    function getExcludes(fpSrc, fpTar, fpOut) {
+    //getExcludes, 以7z之排除參數(以壓縮檔內路徑指定)排除位於來源資料夾內之既有目標與同行程全部進行中之暫存資料夾(含本次; 本次目標不在來源內時, 他呼叫之暫存仍可能在內), 與先刪除目標再壓縮之結果相同; 既有目標為補名後之實際落點(getLanding), 且以實體路徑判定其是否位於來源內(目標或來源以連結等別名寫法給定時亦同), 排除樣式以來源之字面寫法表達(inFrame)
+    //7z起動後才由他呼叫建立之暫存無從排除(已知限制)
+    function getExcludes(fpSrc, fpTar) {
         let fdSrc = path.resolve(fpSrc)
         let landing = inFrame(getLanding(path.resolve(fpTar)), fdSrc)
-        if (!isSameOrInside(landing, fdSrc)) {
-            return []
+        return [landing, ...listTempFrames(fdSrc)]
+            .filter((p) => isSameOrInside(p, fdSrc))
+            .map((p) => `-x!${path.relative(path.dirname(fdSrc), p)}`)
+    }
+
+
+    //listNames, 以7z列出壓縮檔之項目, 依壓縮檔內順序回傳{ name, isFolder }陣列; 項目名經加密而密碼有誤者, 7z失敗而reject
+    async function listNames(fpSrc, pw) {
+        let text = await execProcess(prog, ['l', '-slt', '-ba', path.resolve(fpSrc), `-p${pw}`, '-sccUTF-8'])
+        let items = []
+        for (let line of text.split(/\r?\n/)) {
+            if (line.startsWith('Path = ')) {
+                items.push({ name: line.slice('Path = '.length), isFolder: false })
+            }
+            else if (items.length > 0 && /^(?:Folder = \+|Attributes = [^ ]*D)/.test(line)) { //是否為資料夾, 依格式列於Folder(zip、tar)或Attributes(7z)
+                items[items.length - 1].isFolder = true
+            }
         }
-        return [
-            `-xr!${path.basename(path.dirname(fpOut))}`, //暫存資料夾名稱含亂數, 遞迴排除不會誤排他檔
-            `-x!${path.relative(path.dirname(fdSrc), landing)}`, //既有目標(實際落點), 以壓縮檔內路徑排除
-        ]
+        return items
+    }
+
+
+    //fixName, 7z於Windows寫出時對路徑中一段名稱之改寫(2026-12-26以7-Zip 26.01實測): 不可用於檔名之字元、控制字元、尾端之各個'.'與空白逐字換成'_', 裝置保留名前加'_'
+    function fixName(v) {
+        v = Array.from(v, (c) => c < ' ' || '<>:"|?*'.includes(c) ? '_' : c).join('')
+        v = v.replace(/[. ]+$/, (m) => '_'.repeat(m.length))
+        return /^(?:con|prn|aux|nul|com\d|lpt\d) *(?:\.|$)/i.test(v) ? `_${v}` : v
+    }
+
+
+    //getPlace, 項目由7z解出後相對於輸出資料夾之位置(以'/'分隔): 7z去除空段、'.'與'..'(實測同上); 去除後無名稱者, 檔案寫成'_', 資料夾即輸出資料夾本身而回傳空字串
+    function getPlace(name, isFolder) {
+        let isWin = process.platform === 'win32'
+        let names = name.split(isWin ? /[\\/]/ : '/').filter((v) => !['', '.', '..'].includes(v))
+        if (names.length === 0) {
+            return isFolder ? '' : '_'
+        }
+        return (isWin ? names.map(fixName) : names).join('/')
+    }
+
+
+    //chkEntries, 解壓前以項目清單判定是否含位置相同而名稱或種類不同之項目(7z以-y解壓時後者靜默取代前者), 有者拋MSG_ENTRY_SAME; 名稱與種類皆相同而重複者不在此限(以最後一筆為準)
+    //只差大小寫、Unicode正規化者是否為同一位置依磁碟而異, 以與mZip.unzip相同之函數(createPlacer)於輸出資料夾fdOut試寫空檔判定; 只試寫可能相同之各組, 一般壓縮檔不試寫, 試寫後移除fdOut
+    async function chkEntries(fpSrc, pw, fdOut) {
+
+        //groups, 可能為同一位置之項目(忽略大小寫與Unicode正規化)各成一組, 項目之各層上層資料夾亦列入
+        let groups = new Map()
+        let add = (name, isFolder, place) => {
+            let key = place.normalize('NFC').toUpperCase()
+            let group = groups.get(key) || []
+            if (!group.some((v) => v.name === name && v.isFolder === isFolder)) {
+                group.push({ name, isFolder, place })
+                groups.set(key, group)
+            }
+        }
+        for (let { name, isFolder } of await listNames(fpSrc, pw)) {
+            let place = getPlace(name, isFolder)
+            add(name, isFolder, place)
+            for (let fd = path.posix.dirname(place); fd !== '.'; fd = path.posix.dirname(fd)) {
+                add(fd, true, fd)
+            }
+        }
+
+        //suspects, 含檔案項而不只一項者
+        let suspects = Array.from(groups.values()).filter((group) => group.length > 1 && group.some((v) => !v.isFolder))
+        if (suspects.length === 0) {
+            return
+        }
+
+        //put, 由磁碟判定
+        let put = createPlacer(fdOut)
+        for (let group of suspects) {
+            let places = group.filter((v) => !v.isFolder).map((v) => v.place)
+            if (new Set(places).size < places.length) {
+                throw MSG_ENTRY_SAME
+            }
+            for (let { place, isFolder } of group) {
+                put(place, isFolder, '')
+            }
+        }
+        fs.rmSync(fdOut, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
 
 
     /**
      * 壓縮檔案
      *
-     * 壓縮檔內項目名為來源檔名。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。
+     * 壓縮檔內項目名為來源檔名。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)；7z執行失敗之reject為字串，不帶此鍵。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入壓縮來源檔案位置字串
@@ -224,7 +300,7 @@ function m7z() {
     /**
      * 壓縮資料夾
      *
-     * 壓縮檔內以來源資料夾名稱為根目錄，含全部子資料夾與檔案，空資料夾亦保留，目標位於來源資料夾內時不含目標本身。指向檔案之連結由7z依其預設處理；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標(與mZip.zipFolder同一判定)。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(code為原生錯誤碼)。
+     * 壓縮檔內以來源資料夾名稱為根目錄，含全部子資料夾與檔案，空資料夾亦保留，目標位於來源資料夾內時不含目標本身，亦不含同一行程中其他進行中呼叫之暫存資料夾(7z起動後才建立者除外)。指向檔案之連結由7z依其預設處理；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標；任一層含檔案、資料夾與連結以外之項目(FIFO、socket、裝置)時亦整批拒絕，reject固定字串'invalid fpSrc: must not contain an item other than files and folders'且不變動既有目標；讀不到來源資料夾或其子資料夾(權限、占用等)時不變動既有目標，reject訊息為'can not read the state of fpSrc'之Error(系統有提供錯誤碼時帶於code)(皆與mZip.zipFolder同一判定)。壓縮格式依目標副檔名決定(例如.7z、.zip，無副檔名時7z自動補'.7z'，實際產出之檔名亦須通過目標之檢查)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫，不追加至既有壓縮檔)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)；7z執行失敗之reject為字串，不帶此鍵。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入壓縮來源資料夾位置字串
@@ -253,7 +329,7 @@ function m7z() {
 
         //r, 於目標同層暫存產出, 成功後才取代目標, 失敗時不變動既有目標
         let error = null
-        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw, getExcludes(fpSrc, fpTar, fpOut)), 'file', () => getSrcLinkError(fpSrc))
+        let r = await replaceTarget(fpTar, fpSrc, (fpOut) => zip(fpSrc, fpOut, level, pw, getExcludes(fpSrc, fpTar)), 'file', () => getSrcLinkError(fpSrc))
             .catch((err) => {
                 error = err
             })
@@ -273,7 +349,7 @@ function m7z() {
     /**
      * 解壓縮檔案至資料夾
      *
-     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑判定，目標或來源以連結等別名寫法給定時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject(訊息含'failed to replace fpTar')。以非互動方式執行7z：加密檔未給密碼或密碼錯誤時reject，同名項目以最後一筆為準。項目路徑含'..'者由7z去除後解壓於目標資料夾內。
+     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject(訊息含'failed to replace fpTar')。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標而reject(訊息含'can not read the state of fpTar')，目標路徑過長(含任一段逾255個字元)時亦同。reject一律為字串，暫存或備份清不掉時不另列其位置。以非互動方式執行7z：加密檔未給密碼或密碼錯誤時reject，名稱完全相同之項目以最後一筆為準；名稱不同而於磁碟上為同一位置(例如Windows下只差大小寫)之兩個檔案項目，或同一位置既有檔案項目又有資料夾項目(含他項之上層)時，reject固定字串'invalid fpSrc: must not contain different entries for the same location'且不變動既有目標(含7z改寫不可用之檔名後才相同者)，由解壓前先以7z列出項目判定。項目路徑含'..'者由7z去除後解壓於目標資料夾內。
      *
      * @memberof m7z
      * @param {String} fpSrc 輸入解壓縮來源檔案位置字串
@@ -301,7 +377,10 @@ function m7z() {
 
         //r, 於目標同層暫存資料夾解壓, 成功後才取代目標, 失敗時不變動既有目標
         let error = null
-        let r = await replaceTarget(fpTar, fpSrc, (fdOut) => {
+        let r = await replaceTarget(fpTar, fpSrc, async (fdOut) => {
+
+            //chkEntries
+            await chkEntries(fpSrc, pw, fdOut)
 
             //mkdir, 壓縮檔無任何項目時仍有目標資料夾
             fs.mkdirSync(fdOut, { recursive: true })

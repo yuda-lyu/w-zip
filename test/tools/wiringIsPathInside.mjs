@@ -2,22 +2,32 @@ import path from 'path'
 import { registerHooks } from 'module'
 
 
-//wiringIsPathInside, 於獨立行程以解析掛鉤將src/載入之wsemi isPathInside換為記錄用替身(委派真函數, __wzipDeny為true時一律回false), 執行四個路徑內判定站點, 以JSON回報各站點之判定結果與呼叫引數, 供test/unit-replaceTarget.test.mjs驗接線
+//wiringIsPathInside, 於獨立行程以解析掛鉤將src/載入之wsemi isPathInside換為記錄用替身(委派真函數, __wzipDeny為true時一律回false), 並將fsIsSameFile換為__wzipDeny為true時一律回false之替身(否則同一目標另由檔案識別判定認出, 看不出路徑判定之結果), 執行四個路徑內判定站點, 以JSON回報各站點之判定結果與呼叫引數, 供test/unit-replaceTarget.test.mjs驗接線
 //用法: node test/tools/wiringIsPathInside.mjs <夾具根目錄> [7z], 夾具根目錄須含src/a.txt與src7/a.txt
 let fdRoot = process.argv[2]
 let use7z = process.argv[3] === '7z'
 
 let urlReal = import.meta.resolve('wsemi/src/isPathInside.mjs')
+let urlRealSame = import.meta.resolve('wsemi/src/fsIsSameFile.mjs')
 let urlStub = 'wzip-stub:isPathInside'
+let urlStubSame = 'wzip-stub:fsIsSameFile'
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
         if (specifier === 'wsemi/src/isPathInside.mjs') {
             return { url: urlStub, shortCircuit: true }
         }
+        if (specifier === 'wsemi/src/fsIsSameFile.mjs') {
+            return { url: urlStubSame, shortCircuit: true }
+        }
         return nextResolve(specifier, context)
     },
     load(url, context, nextLoad) {
+        if (url === urlStubSame) {
+            let source = `import real from ${JSON.stringify(urlRealSame)}
+export default (...a) => globalThis.__wzipDeny ? false : real(...a)`
+            return { format: 'module', source, shortCircuit: true }
+        }
         if (url !== urlStub) {
             return nextLoad(url, context)
         }

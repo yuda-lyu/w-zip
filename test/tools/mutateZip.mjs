@@ -10,7 +10,7 @@ process.chdir(path.resolve(import.meta.dirname, '../..'))
 
 let fdMut = './test/_tmp/mut'
 let src = fs.readFileSync('./src/mZip.mjs', 'utf8').replaceAll('\r\n', '\n') //工作目錄之src/mZip.mjs可能為CRLF
-src = src.replace(`from './readOpt.mjs'`, `from '../../../src/readOpt.mjs'`).replace(`from './replaceTarget.mjs'`, `from '../../../src/replaceTarget.mjs'`)
+src = src.replaceAll(`from './`, `from '../../../src/`) //變異版位於test/_tmp/mut/, 相對匯入一律改指src/(逐檔列名者於src/mZip.mjs新增匯入時會載入失敗)
 
 let addFileBody = `        let err = null
         try {

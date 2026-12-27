@@ -3,9 +3,9 @@ import path from 'path'
 import assert from 'assert'
 import { execFileSync } from 'child_process'
 import { fileURLToPath } from 'url'
-import { getTargetError, isSameOrInside } from '../src/replaceTarget.mjs'
+import replaceTarget, { getTargetError, isSameOrInside } from '../src/replaceTarget.mjs'
 import wz from '../src/WZip.mjs'
-import { has7z, treeOf, getRejection } from './tools/helpers.mjs'
+import { has7z, treeOf, getRejection, zipEntries } from './tools/helpers.mjs'
 
 
 describe('replaceTarget', function() {
@@ -258,6 +258,145 @@ describe('replaceTarget', function() {
 
     })
 
+    describe('他呼叫進行中之暫存', function() {
+
+        //規格: R4b「列舉來源時排除同行程全部進行中之暫存(六個入口共用同一集合), 不以名稱樣式排除」
+        //hold, 以replaceTarget本身持有一個進行中之暫存(內含未完成之產出)直到fun結束; 六個入口之暫存皆由此建立
+        let hold = async (tar, src, kind, fun) => {
+            let release
+            let gate = new Promise((resolve) => {
+                release = resolve
+            })
+            let stage
+            let staged = new Promise((resolve) => {
+                stage = resolve
+            })
+            let fd = ''
+            let first = replaceTarget(tar, src, async (fpOut) => {
+                fd = path.dirname(fpOut)
+                if (kind === 'folder') {
+                    fs.mkdirSync(fpOut)
+                    fs.writeFileSync(path.join(fpOut, 'partial.txt'), 'partial')
+                }
+                else {
+                    fs.writeFileSync(fpOut, 'partial')
+                }
+                stage()
+                await gate
+            }, kind)
+            try {
+                await Promise.race([staged, first])
+                assert.ok(fs.existsSync(fd))
+                await fun()
+            }
+            finally {
+                release()
+                await first
+            }
+        }
+
+        let funs = {
+            'mZip.zipFolder': { is7z: false, ext: 'zip', fun: (s, t) => wz.mZip.zipFolder(s, t) },
+            'm7z.zipFolder': { is7z: true, ext: 'zip', fun: (s, t) => wz.m7z.zipFolder(s, t) },
+        }
+
+        for (let [name, z] of Object.entries(funs)) {
+            it(`RT26 ${name}不收他呼叫進行中之暫存(檔案與資料夾之產出, 本次目標在來源內與來源外)`, async function() {
+                if (z.is7z && !has7z()) {
+                    this.skip()
+                }
+                this.timeout(60000)
+                for (let kind of ['file', 'folder']) {
+                    for (let where of ['內', '外']) {
+                        let fd = path.resolve(fdRt, 'active', name, `${kind}${where}`)
+                        let src = path.join(fd, 'src')
+                        buildSite(src)
+                        fs.mkdirSync(path.join(src, 'like.wzip-tmp-1-2-abc')) //名稱相似而非進行中之暫存者照收
+                        fs.writeFileSync(path.join(src, 'like.wzip-tmp-1-2-abc', 'k.txt'), 'k')
+                        fs.writeFileSync(path.join(fd, 'other.txt'), 'other')
+                        let tar = path.join(where === '內' ? src : fd, `mine.${z.ext}`)
+                        await hold(path.join(src, 'sub', 'theirs'), path.join(fd, 'other.txt'), kind, () => z.fun(src, tar))
+                        let names = (await zipEntries(tar)).map((e) => e.filename).sort()
+                        assert.strict.deepEqual(names, [...siteItems('src'), 'src/like.wzip-tmp-1-2-abc/', 'src/like.wzip-tmp-1-2-abc/k.txt'].sort(), `${kind} ${where}`)
+                    }
+                }
+            })
+        }
+
+        //規格: 同上; 他呼叫結束後其成品為來源內之一般檔案, 照收
+        it('RT27 他呼叫結束後其成品照收', async function() {
+            let fd = path.resolve(fdRt, 'activeDone')
+            let src = path.join(fd, 'src')
+            buildSite(src)
+            fs.writeFileSync(path.join(fd, 'other.txt'), 'other')
+            await hold(path.join(src, 'theirs'), path.join(fd, 'other.txt'), 'file', async () => {})
+            await wz.mZip.zipFolder(src, path.join(fd, 'o.zip'))
+            assert.ok((await zipEntries(path.join(fd, 'o.zip'))).some((e) => e.filename === 'src/theirs'))
+            let { listTempFrames } = await import('../src/replaceTarget.mjs')
+            assert.strict.deepEqual(listTempFrames(src), []) //結束(含失敗)後移出集合, 不隨呼叫次數累積
+            await getRejection(replaceTarget(path.join(src, 'bad'), path.join(fd, 'other.txt'), () => Promise.reject('bad'), 'file'))
+            assert.strict.deepEqual(listTempFrames(src), [])
+        })
+
+    })
+
+    describe('失敗後之殘留', function() {
+
+        //規格: R5「失敗而暫存或備份清不掉時, 拋出之Error帶leftovers(絕對路徑之陣列), 原錯誤與其code不變; 沒有殘留者不帶此鍵; 拋出值為字串者不變」
+        //lockTemp, 執行fun期間使本次暫存資料夾之狀態讀不到(EPERM), 即清不掉
+        let runFail = async (id, err, lock) => {
+            let fd = path.resolve(fdRt, 'leftovers', id)
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(path.join(fd, 'in.txt'), 'in')
+            let lstat0 = fs.lstatSync
+            let staging = ''
+            let got
+            try {
+                got = await getRejection(replaceTarget(path.join(fd, 'out.zip'), path.join(fd, 'in.txt'), async (fpOut) => {
+                    fs.writeFileSync(fpOut, 'partial')
+                    staging = path.dirname(fpOut)
+                    if (lock) {
+                        fs.lstatSync = (p, ...args) => {
+                            if (path.resolve(String(p)) === staging) {
+                                throw Object.assign(new Error('locked'), { code: 'EPERM' })
+                            }
+                            return lstat0(p, ...args)
+                        }
+                    }
+                    throw err
+                }, 'file'))
+            }
+            finally {
+                fs.lstatSync = lstat0
+            }
+            return { got, staging, left: fs.readdirSync(fd).filter((v) => v !== 'in.txt').map((v) => path.join(fd, v)) }
+        }
+
+        it('RT28 暫存清不掉時錯誤帶leftovers, 錯誤本身與code不變', async function() {
+            let err = Object.assign(new Error('write failed'), { code: 'EIO' })
+            let r = await runFail('a', err, true)
+            assert.ok(r.got === err, '須為原錯誤')
+            assert.strict.deepEqual([err.message, err.code], ['write failed', 'EIO'])
+            assert.strict.deepEqual(r.left, [r.staging])
+            assert.strict.deepEqual(err.leftovers, [r.staging])
+        })
+
+        it('RT29 沒有殘留時錯誤不帶leftovers', async function() {
+            let err = new Error('write failed')
+            let r = await runFail('b', err, false)
+            assert.ok(r.got === err, '須為原錯誤')
+            assert.strict.deepEqual(r.left, [])
+            assert.strict.equal('leftovers' in err, false)
+        })
+
+        it('RT30 拋出值為字串或不可擴充之錯誤時照原值拋出', async function() {
+            assert.strict.equal((await runFail('c', 'fixed message', true)).got, 'fixed message')
+            let err = Object.freeze(new Error('frozen'))
+            assert.ok((await runFail('d', err, true)).got === err, '須為原錯誤')
+        })
+
+    })
+
     describe('m7z.zipFolder之排除參數', function() {
 
         //規格: JSDoc「目標位於來源資料夾內時不含目標本身」; 站點為「目標是否位於來源內」, 位於內時以排除參數排除暫存資料夾與既有目標
@@ -314,7 +453,7 @@ describe('replaceTarget', function() {
         //規格: 公開函數於NUL路徑一律reject: 來源者為'invalid path of source file', 目標者為'invalid fpTar'(以wsemi之chkPath判定, 先於建立上層資料夾; 原為建立上層資料夾後才由Node之ERR_INVALID_ARG_VALUE拒絕)
         it('RT17 mZip與m7z之來源或目標含NUL時reject', async function() {
             this.timeout(20000)
-            let fd = path.join(fdRt, 'nul')
+            let fd = path.join(fdRt, 'nul.d') //不用nul: Windows保留名
             buildSite(path.join(fd, 'src'))
             let fpTxt = path.join(fd, 'src', 'a.txt')
             let fdOk = path.join(fd, 'src')

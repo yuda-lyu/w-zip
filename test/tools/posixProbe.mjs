@@ -4,18 +4,18 @@ import { registerHooks } from 'module'
 import { ZipReader, Uint8ArrayReader, configure } from '@zip.js/zip.js'
 
 
-//posixProbe, 於獨立行程以解析掛鉤僅將src/mZip.mjs之path匯入換為「posix分隔之替身」, 模擬posix上檔名含'\'之情形:
+//posixProbe, 於獨立行程以解析掛鉤僅將src/mZip.mjs與src/placeEntry.mjs(寫出解壓項目)之path匯入換為「posix分隔之替身」, 模擬posix上檔名含'\'之情形:
 //  sep='/', join=path.posix.join, relative=本平台之相對路徑改以'/'分隔後, 把檔名中之標記'~bs~'換為字面'\'(Windows不能建立含'\'之檔名, 故以標記代之)
 //用法: node test/tools/posixProbe.mjs <夾具根目錄>, 夾具根目錄須含src/與bs.zip(項目名含'\')
 //輸出JSON: { zipError: zipFolder之reject訊息(成功為空字串), zipNames: zipFolder產出之項目名, writes: unzip寫出之路徑中位於解壓資料夾後之部分 }
 configure({ useWebWorkers: false })
 
 let fdRoot = path.resolve(process.argv[2])
-let urlMZip = new URL('../../src/mZip.mjs', import.meta.url).href
+let urls = ['mZip', 'placeEntry'].map((v) => new URL(`../../src/${v}.mjs`, import.meta.url).href)
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
-        if (specifier === 'path' && context.parentURL === urlMZip) {
+        if (specifier === 'path' && urls.includes(context.parentURL)) {
             return { url: 'wzip-stub:path', shortCircuit: true }
         }
         return nextResolve(specifier, context)
