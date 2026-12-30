@@ -1,7 +1,8 @@
 import path from 'path'
 import fs from 'fs'
 import { Writable } from 'stream'
-import { configure, ZipWriter, ZipReader, Reader, Uint8ArrayReader, Uint8ArrayWriter, TextWriter } from '@zip.js/zip.js'
+import { ZipWriter, ZipReader, Reader, Uint8ArrayReader, Uint8ArrayWriter, TextWriter } from '@zip.js/zip.js'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
@@ -9,17 +10,30 @@ import getFileName from 'wsemi/src/getFileName.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isu8arr from 'wsemi/src/isu8arr.mjs'
 import readOpt from './readOpt.mjs'
-import replaceTarget, { isSameOrInside, inFrame, listTempFrames } from './replaceTarget.mjs'
-import getSrcLinkError, { treeSrc } from './chkSrcLinks.mjs'
+import replaceTarget, { inFrame } from './replaceTarget.mjs'
+import readSrc, { MSG_SRC_STATE } from './chkSrcLinks.mjs'
+import getNameError, { normalizeFilename, getEntryNameError } from './chkNames.mjs'
+import getAbsSrc from './getAbsSrc.mjs'
 import createPlacer from './placeEntry.mjs'
 
 
-//configure
-configure({ useWebWorkers: false }) //關閉web worker改用主執行緒壓縮, 確保nodejs下無殘留worker導致process無法結束
+//useWebWorkers, 於每次建立zip.js之讀寫元件時給定: 關閉web worker改用主執行緒, 確保nodejs下無殘留worker導致process無法結束; 不以zip.js之configure設定(全域設定, 會與同行程其他使用者互相影響)
+let useWebWorkers = false
 
 
-//normalizeFilename, 讀取壓縮檔時項目名之'\'視為路徑分隔而正規化為'/'(壓縮檔規範要求以'/'分隔, 部分工具寫入'\'), 解壓與不解壓讀取共用
-let normalizeFilename = (filename) => filename.replaceAll('\\', '/')
+//rejectSrc, 讀來源檔案失敗(含列舉後已不存在, 或檔名無法以字串表達而開不了者)時拋固定訊息之Error(系統錯誤碼可得時帶於code), 不帶路徑
+let rejectSrc = (error) => chkFsResult({ error }, MSG_SRC_STATE)
+
+
+//readSrcFile, 讀取來源檔案之全部內容
+function readSrcFile(fp) {
+    try {
+        return fs.readFileSync(fp)
+    }
+    catch (err) {
+        return rejectSrc(err) //恆拋錯
+    }
+}
 
 
 /**
@@ -136,7 +150,7 @@ function mZip() {
     /**
      * 壓縮檔案
      *
-     * 壓縮檔內項目名為來源檔名。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
+     * 壓縮檔內項目名為來源檔名；非Windows系統之名稱含'\'而於解壓縮時還原不了(以'\'結尾、換成'/'後含'..'段、以'/'或磁碟代號起首、或只剩'.'段)時，reject固定字串'invalid fpSrc: must not contain a name that can not be restored'，不建立任何項目。名稱含Windows檔名不可用之字元(例如':')者照樣壓縮，於非Windows系統可解壓縮還原，於Windows則unzip會整個拒絕。讀不到來源檔案(權限、占用、名稱無法以字串表達等)時reject訊息為'can not read the state of fpSrc'之Error(系統有提供錯誤碼時帶於code)。以串流邊讀邊壓縮並寫出，來源檔案分段讀入而不整檔載入記憶體，記憶體用量不隨來源檔案大小增加(來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立，操作失敗時移除本次建立而仍為空者。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)；建立資料夾、寫出等檔案操作失敗時訊息亦同，不含路徑。目標路徑含Windows其他程式開不了之名稱(任一段尾端為'.'或空白，或為無副檔名之保留裝置名)時，於產出前以同一訊息reject。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)。產出之檔名即輸入之目標檔名，不補副檔名。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入壓縮來源檔案位置字串
@@ -155,6 +169,7 @@ function mZip() {
         if (!fsIsFile(fpSrc)) {
             return Promise.reject('path of source is not file')
         }
+        fpSrc = getAbsSrc(fpSrc)
 
         //opt, 給了而無效即reject固定字串(先於任何副作用)
         let o = readOpt('w-zip mZip.zipFile', opt, { level: 9 })
@@ -165,18 +180,21 @@ function mZip() {
 
         try {
 
+            //name, 項目名取自解析後來源路徑之末段(Windows下'f.txt/.'、'f.txt/x/..'等寫法亦指向該檔)
+            let name = path.basename(path.resolve(fpSrc))
+
             //replaceTarget, 於目標同層暫存產出, 成功後才取代目標, 失敗時不變動既有目標
             await replaceTarget(fpTar, fpSrc, async (fpOut) => {
 
                 //writeZip, 串流寫出至fpOut
                 await writeZip(fpOut, level, pw, async (zipWriter) => {
 
-                    //add, 項目名取自解析後來源路徑之末段(Windows下'f.txt/.'、'f.txt/x/..'等寫法亦指向該檔)
-                    await addFile(zipWriter, path.basename(path.resolve(fpSrc)), fpSrc)
+                    //add
+                    await addFile(zipWriter, name, fpSrc)
 
                 })
 
-            }, 'file')
+            }, 'file', { chkSrc: () => getNameError([{ name, isFolder: false }]) })
 
             return Promise.resolve('done: ' + fpTar)
         }
@@ -189,7 +207,7 @@ function mZip() {
     /**
      * 壓縮資料夾
      *
-     * 壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身，亦不含同一行程中其他進行中呼叫之暫存資料夾。指向檔案之連結會跟隨並收其內容；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標；任一層含檔案、資料夾與連結以外之項目(FIFO、socket、裝置)時亦整批拒絕，reject固定字串'invalid fpSrc: must not contain an item other than files and folders'且不變動既有目標；讀不到來源資料夾或其子資料夾(權限、占用等)時不變動既有目標，reject訊息為'can not read the state of fpSrc'之Error(系統有提供錯誤碼時帶於code)。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
+     * 壓縮檔內以來源資料夾名稱為根目錄(含根目錄項)，名稱取自解析後來源路徑之末段而與來源寫法無關(來源為磁碟或檔案系統根目錄時無根目錄項，內容位於壓縮檔根層)，含全部子資料夾與檔案，空資料夾亦保留(來源為空資料夾時解壓後仍有根資料夾)，目標位於來源資料夾內時不含目標本身與本次建立之目標上層資料夾，亦不含本套件使用中之暫存資料夾(名稱含'.wzip-tmp-'，且建立者之行程仍在執行或10分鐘內有變動)。指向檔案之連結會跟隨並收其內容；任一層含指向資料夾之連結(junction、符號連結)或懸空連結時整批拒絕，reject固定字串'invalid fpSrc: must not contain a link to a folder or a broken link'且不變動既有目標；任一層含檔案、資料夾與連結以外之項目(FIFO、socket、裝置)時亦整批拒絕，reject固定字串'invalid fpSrc: must not contain an item other than files and folders'且不變動既有目標；讀不到來源資料夾、其子資料夾或其內之檔案(權限、占用、名稱無法以字串表達等)時不變動既有目標，reject訊息為'can not read the state of fpSrc'之Error(系統有提供錯誤碼時帶於code)。非Windows系統之名稱含'\'而於解壓縮時還原不了(以'\'結尾、換成'/'後含'..'段、以'/'或磁碟代號起首、或只剩'.'段)時，reject固定字串'invalid fpSrc: must not contain a name that can not be restored'，不建立任何項目。名稱含Windows檔名不可用之字元(例如':')者照樣壓縮，於非Windows系統可解壓縮還原，於Windows則unzip會整個拒絕。兩項目之名稱換成'/'後為同一位置，或檔案與資料夾為同一位置時，reject訊息為'File already exists'之Error。各項目於寫出前列舉一次，其後才放入來源資料夾者不收入。以串流邊讀邊壓縮並寫出，各檔分段讀入而不整檔載入記憶體，記憶體用量不隨來源資料夾總容量增加(僅項目清單與項目資訊隨檔案數增加；來源檔案於壓縮期間被變更時，壓縮檔內容為分段讀取當下之實際內容而非一致快照；行程被強制終止時，目標同層之暫存位置與其中未完成之壓縮檔不會被清除)。壓縮檔先產於目標同層之暫存位置，成功後才取代既有目標檔案(覆寫)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為檔案或不存在(目標為既有資料夾或連結[含指向資料夾者]時reject且不變動)，目標所在資料夾不存在時會自動建立，操作失敗時移除本次建立而仍為空者。目標被其他行程占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)；建立資料夾、寫出等檔案操作失敗時訊息亦同，不含路徑。目標路徑含Windows其他程式開不了之名稱(任一段尾端為'.'或空白，或為無副檔名之保留裝置名)時，於產出前以同一訊息reject。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)。產出之檔名即輸入之目標檔名，不補副檔名。給予密碼時以ZipCrypto加密(相容Windows檔案總管)。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入壓縮來源資料夾位置字串
@@ -208,6 +226,7 @@ function mZip() {
         if (!fsIsFolder(fpSrc)) {
             return Promise.reject('path of source is not folder')
         }
+        fpSrc = getAbsSrc(fpSrc)
 
         //opt, 給了而無效即reject固定字串(先於任何副作用)
         let o = readOpt('w-zip mZip.zipFolder', opt, { level: 9 })
@@ -218,67 +237,64 @@ function mZip() {
 
         try {
 
+            //bn, 以來源資料夾名稱為zip內根目錄(同archiver.directory(fpSrc, basename)行為), 名稱取自解析後來源路徑之末段, 使'.'、'..'、以'/.'結尾等寫法皆得實際資料夾名而不產生'./'或'../'項目名; 來源為磁碟或檔案系統根目錄時為空字串
+            let bn = path.basename(path.resolve(fpSrc))
+
+            //items, 待加入之項目{ name, isFolder, path }, 由chkSrc於寫出前給定
+            let items = []
+
+            //chkSrc, 遞迴列舉資料夾下全部檔案與子資料夾並檢查(readSrc, 已排除使用中之暫存資料夾), 目標位於來源資料夾內時排除既有目標(與先刪除目標再壓縮之結果相同), 有誤回傳固定訊息
+            //既有目標以來源之字面寫法表達(inFrame)再以同一路徑判定(path.relative為空字串, Windows下不分大小寫): 其實體路徑位於來源之實體路徑內時, 即使以連結等別名寫法給定亦能與列舉項目之路徑比對
+            let chkSrc = () => {
+                let r = readSrc(fpSrc)
+                if (r.error !== '') {
+                    return r.error
+                }
+
+                //root, 根目錄亦如子資料夾以目錄項保留(同7z), 來源為空資料夾時解壓後仍有根資料夾; 根目錄來源無名稱, 不加根目錄項(空名稱之目錄項為'/', 屬不安全路徑)
+                if (bn !== '') {
+                    items.push({ name: bn, isFolder: true })
+                }
+
+                let fpTarFrame = inFrame(fpTar, path.resolve(fpSrc))
+                for (let item of r.items) {
+                    if (path.relative(fpTarFrame, path.resolve(item.path)) !== '') {
+
+                        //name, zip內相對路徑以'/'分隔, 只換本平台之分隔字元(posix之'\'為檔名字元, 不得拆成子資料夾)
+                        let name = path.join(bn, path.relative(fpSrc, item.path)).split(path.sep).join('/')
+
+                        items.push({ name, isFolder: item.isFolder, path: item.path })
+                    }
+                }
+
+                return getNameError(items)
+            }
+
             //replaceTarget, 於目標同層暫存產出, 成功後才取代目標, 失敗時不變動既有目標
             await replaceTarget(fpTar, fpSrc, async (fpOut) => {
 
                 //writeZip, 串流寫出至fpOut
                 await writeZip(fpOut, level, pw, async (zipWriter) => {
 
-                    //bn, 以來源資料夾名稱為zip內根目錄(同archiver.directory(fpSrc, basename)行為), 名稱取自解析後來源路徑之末段, 使'.'、'..'、以'/.'結尾等寫法皆得實際資料夾名而不產生'./'或'../'項目名; 來源為磁碟或檔案系統根目錄時為空字串
-                    let bn = path.basename(path.resolve(fpSrc))
-
-                    //root, 根目錄亦如子資料夾以目錄項保留(同7z), 來源為空資料夾時解壓後仍有根資料夾; 根目錄來源無名稱, 不加根目錄項(空名稱之目錄項為'/', 屬不安全路徑)
-                    if (bn !== '') {
-                        await zipWriter.add(bn, undefined, { directory: true })
-                    }
-
-                    //items, 遞迴列舉資料夾下全部檔案與子資料夾(不給opt.levelLimit即窮舉全部層級, 給levelLimit則只列至該層), 目標位於來源資料夾內時排除暫存資料夾(含同行程內其他進行中呼叫之暫存資料夾, 不論其為壓縮或解壓縮)與既有目標(與先刪除目標再壓縮之結果相同), 既有目標以同一路徑判定(path.relative為空字串, Windows下不分大小寫)
-                    //目標與暫存資料夾以來源之字面寫法表達(inFrame): 其實體路徑位於來源之實體路徑內時, 即使以連結等別名寫法給定亦能與列舉項目之路徑比對
-                    let fdSrcAbs = path.resolve(fpSrc)
-                    let fpTarFrame = inFrame(fpTar, fdSrcAbs)
-                    let fdTempFrames = listTempFrames(fdSrcAbs)
-                    let items = treeSrc(fpSrc).filter((item) => {
-                        let p = path.resolve(item.path)
-                        return path.relative(fpTarFrame, p) !== '' && !fdTempFrames.some((fdTemp) => isSameOrInside(p, fdTemp))
-                    })
-
-                    //keys, 已加入之檔案項目名(依解壓與讀取端之normalizeFilename)
-                    let keys = new Set()
-
                     //add
                     for (let item of items) {
-
-                        //name, zip內相對路徑以'/'分隔, 只換本平台之分隔字元(posix之'\'為檔名字元, 不得拆成子資料夾)
-                        let rel = path.relative(fpSrc, item.path)
-                        let name = path.join(bn, rel).split(path.sep).join('/')
-
-                        //dup, 正規化後重名者(posix之字面'a\b'檔與巢狀'a/b')解壓時會靜默互蓋, 故即拒(訊息同壓縮檔重名之zip.js訊息)
-                        if (!item.isFolder) {
-                            let key = normalizeFilename(name)
-                            if (keys.has(key)) {
-                                throw new Error('File already exists')
-                            }
-                            keys.add(key)
-                        }
-
                         if (item.isFolder) {
 
                             //directory, 保留空資料夾結構
-                            await zipWriter.add(name, undefined, { directory: true })
+                            await zipWriter.add(item.name, undefined, { directory: true })
 
                         }
                         else {
 
                             //file
-                            await addFile(zipWriter, name, item.path)
+                            await addFile(zipWriter, item.name, item.path)
 
                         }
-
                     }
 
                 })
 
-            }, 'file', () => getSrcLinkError(fpSrc))
+            }, 'file', { chkSrc })
 
             return Promise.resolve('done: ' + fpTar)
         }
@@ -291,7 +307,7 @@ function mZip() {
     /**
      * 解壓縮檔案至資料夾
      *
-     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。項目名以'\'分隔者正規化為'/'(同listEntries)。於壓縮檔內之名稱完全相同之項目以最後一筆為準；名稱不同而於磁碟上為同一位置(例如Windows下只差大小寫，或正規化後才相同之'a/b'與'a\b')之兩個檔案項目，或同一位置既有檔案項目又有資料夾項目(含他項之上層)時，reject固定字串'invalid fpSrc: must not contain different entries for the same location'且不變動既有目標；檔案項目之名稱為空，或即輸出資料夾本身時，reject固定字串'invalid fpSrc: must not contain an entry without a name'且不變動既有目標；資料夾項目即輸出資料夾本身者(例如'./')略過。
+     * 先解壓至目標同層之暫存資料夾，成功後才整個取代既有目標資料夾(資料夾內原有檔案不保留)，操作失敗時不變動既有目標，目標不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則reject; 位置以實體路徑與檔案識別判定，目標或來源以連結等別名寫法給定，或兩者為同一檔案之硬連結時亦同)，目標須為資料夾或不存在(目標為既有檔案或連結時reject且不變動)，目標所在資料夾不存在時會自動建立，操作失敗時移除本次建立而仍為空者，壓縮檔無任何項目時亦建立目標資料夾。目標資料夾被占用而無法取代時有限重試，仍失敗則reject訊息為'failed to replace fpTar'之Error(系統有提供錯誤碼時帶於code)；建立資料夾、寫出等檔案操作失敗時訊息亦同，不含路徑。目標路徑含Windows其他程式開不了之名稱(任一段尾端為'.'或空白，或為無副檔名之保留裝置名)時，於產出前以同一訊息reject。讀不到目標目前之狀態，或讀不到目標、來源或工作目錄之實體路徑(權限、占用等，非不存在)時不變動目標，reject訊息為'can not read the state of fpTar'之Error(系統有提供錯誤碼時帶於code)。目標路徑過長(含任一段逾255個字元)時亦同，code為ENAMETOOLONG。失敗而暫存或既有目標之備份清不掉時，Error帶leftovers(殘留項目之絕對路徑陣列，沒有殘留時不帶此鍵)。解出內容會驗證CRC32，資料損毀或密碼錯誤時reject。含不安全路徑(例如'../'、絕對路徑、磁碟代號)項目之壓縮檔會整個reject。任一項目(含資料夾)之任一段名稱於執行之系統不可作檔名(Windows為含'<'、'>'、':'、'"'、'|'、'?'、'*'或控制字元，各系統皆為含NUL字元)時，於寫出任何項目之前reject固定字串'invalid fpSrc: must not contain an entry whose name can not be used on this system'且不變動既有目標；此類壓縮檔於Windows可改用m7z.unzip解壓，該等字元由7z換成'_'(含控制字元者除外)。項目名以'\'分隔者正規化為'/'(同listEntries)。於壓縮檔內之名稱完全相同之項目以最後一筆為準；名稱不同而於磁碟上為同一位置(例如Windows下只差大小寫，或正規化後才相同之'a/b'與'a\b')之兩個檔案項目，或同一位置既有檔案項目又有資料夾項目(含他項之上層)時，reject固定字串'invalid fpSrc: must not contain different entries for the same location'且不變動既有目標；檔案項目之名稱為空，或即輸出資料夾本身時，reject固定字串'invalid fpSrc: must not contain an entry without a name'且不變動既有目標；資料夾項目即輸出資料夾本身者(例如'./')略過。
      *
      * @memberof mZip
      * @param {String} fpSrc 輸入解壓縮來源檔案位置字串
@@ -309,6 +325,7 @@ function mZip() {
         if (!fsIsFile(fpSrc)) {
             return Promise.reject('path of source is not file')
         }
+        fpSrc = getAbsSrc(fpSrc)
 
         //opt, 給了而無效即reject固定字串(先於任何副作用)
         let o = readOpt('w-zip mZip.unzip', opt)
@@ -324,6 +341,7 @@ function mZip() {
 
             //readerOpt, 驗證CRC32以免資料損毀或錯誤密碼(ZipCrypto僅以1位元組驗證密碼)時寫出錯誤內容
             let readerOpt = {
+                useWebWorkers,
                 checkCrc32: true,
                 normalizeFilename: (raw) => {
                     raws.push(raw)
@@ -341,11 +359,17 @@ function mZip() {
                 fs.mkdirSync(fdOut, { recursive: true })
 
                 //zipReader
-                let b = fs.readFileSync(fpSrc)
+                let b = readSrcFile(fpSrc)
                 let zipReader = new ZipReader(new Uint8ArrayReader(b), readerOpt)
 
                 //entries
                 let entries = await zipReader.getEntries()
+
+                //errName, 寫出任何項目之前檢查全部項目名
+                let errName = getEntryNameError(entries.map((entry) => entry.filename))
+                if (errName !== '') {
+                    throw errName
+                }
 
                 //extract, 位置相同而原名或種類不同之項目、沒有名稱之檔案項由place拒絕
                 let place = createPlacer(fdOut)
@@ -399,11 +423,16 @@ function mZip() {
         let u8All = null
         let reader = new Reader()
         reader.init = async () => {
-            fh = await fs.promises.open(fp, 'r')
-            reader.size = (await fh.stat()).size
-            if (untilEof && reader.size === 0) {
-                u8All = await fh.readFile()
-                reader.size = u8All.length
+            try {
+                fh = await fs.promises.open(fp, 'r')
+                reader.size = (await fh.stat()).size
+                if (untilEof && reader.size === 0) {
+                    u8All = await fh.readFile()
+                    reader.size = u8All.length
+                }
+            }
+            catch (err) {
+                rejectSrc(err)
             }
             reader.initialized = true
         }
@@ -421,7 +450,7 @@ function mZip() {
             let u8 = new Uint8Array(len)
             let n = 0
             while (n < len) {
-                let { bytesRead } = await fh.read(u8, n, len - n, index + n)
+                let { bytesRead } = await fh.read(u8, n, len - n, index + n).catch(rejectSrc)
                 if (bytesRead === 0) {
                     break
                 }
@@ -472,7 +501,7 @@ function mZip() {
     async function writeZip(fpOut, level, pw, fun) {
 
         //zipOpt
-        let zipOpt = { level }
+        let zipOpt = { useWebWorkers, level }
         if (pw !== '') {
             zipOpt.password = pw
             zipOpt.zipCrypto = true //使用ZipCrypto(即zip20)加密維持與舊版相同相容性, 若需更強加密可改為encryptionStrength: 3(AES-256)
@@ -525,13 +554,13 @@ function mZip() {
         else {
 
             //reader, 依位置隨機讀取檔案, 只讀中央目錄與所需項目而不載入整檔
-            fileReader = createFileReader(src)
+            fileReader = createFileReader(getAbsSrc(src))
             reader = fileReader.reader
 
         }
 
         //zipReader, 項目名正規化見normalizeFilename
-        let zipReader = new ZipReader(reader, Object.assign({}, readerOpt, { normalizeFilename }))
+        let zipReader = new ZipReader(reader, Object.assign({}, readerOpt, { useWebWorkers, normalizeFilename }))
 
         try {
             return await fun(zipReader)
@@ -603,7 +632,7 @@ function mZip() {
      * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件(陣列、字串、數字等)時reject固定字串'invalid opt: must be a readable object'，預設{}
      * @param {String} [opt.type='text'] 輸入回傳資料型態字串，可選'text'為UTF-8解碼之字串(去除BOM)、'u8'為Uint8Array，非UTF-8之文字內容請用'u8'自行解碼，未給(undefined、null)取預設，給了而非'text'與'u8'時reject固定字串"invalid opt.type: must be 'text' or 'u8'"，預設'text'
      * @param {String} [opt.pw=''] 輸入解壓縮密碼字串，須為字串，未給(undefined、null)取''(未給密碼)，給了而非字串(數字、布林、物件等)時reject，預設''
-     * @returns {Promise} 回傳Promise，resolve為項目內容之字串或Uint8Array，reject為失敗資訊，找不到項目或項目為資料夾時亦為reject
+     * @returns {Promise} 回傳Promise，resolve為項目內容之字串或Uint8Array，reject為失敗資訊，找不到項目時reject固定字串'entry not found'，項目為資料夾時reject固定字串'entry is directory'
      */
     async function readEntry(src, filename, opt = {}) {
 
@@ -645,10 +674,10 @@ function mZip() {
 
                 //check
                 if (entry === null) {
-                    return Promise.reject(`entry not found: ${filename}`)
+                    return Promise.reject('entry not found')
                 }
                 if (entry.directory) {
-                    return Promise.reject(`entry is directory: ${filename}`)
+                    return Promise.reject('entry is directory')
                 }
 
                 //getData, text同zip.js之TextWriter(UTF-8且去除BOM)

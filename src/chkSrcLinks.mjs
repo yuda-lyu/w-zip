@@ -2,6 +2,7 @@ import fs from 'fs'
 import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import { isSameOrInside, isActiveTemp } from './replaceTarget.mjs'
 
 
 //MSG_SRC_LINK, 來源資料夾含指向資料夾之連結或懸空連結時之固定訊息(不帶路徑)
@@ -61,19 +62,24 @@ function treeSrc(fpSrc, opt = {}) {
 }
 
 
-//getSrcLinkError, 來源資料夾fpSrc之任一層有上述項目者回傳各自之固定訊息(依列舉順序之第一個), 否則回傳空字串; 讀不到者拋MSG_SRC_STATE之Error
-function getSrcLinkError(fpSrc) {
-    for (let item of treeSrc(fpSrc, { useLinkKind: true })) {
+//readSrc, 列舉並檢查來源資料夾fpSrc, 回傳{ error, items, temps }; 每次壓縮只列舉這一次, 於建立目標之上層資料夾與暫存之前執行, 故兩者不在其內
+//temps為使用中之暫存資料夾(見isActiveTemp)之路徑, items為其餘項目(不含temps本身與其內容); 兩者之路徑皆以fpSrc之寫法為首
+//error: 任一層有上述須拒收之項目者為其固定訊息(依列舉順序之第一個), 否則為空字串; 讀不到者拋MSG_SRC_STATE之Error
+function readSrc(fpSrc) {
+    let all = treeSrc(fpSrc, { useLinkKind: true })
+    let temps = all.filter((v) => v.isFolder && v.linkKind === 'none' && isActiveTemp(v.path)).map((v) => v.path)
+    let items = all.filter((v) => !temps.some((fd) => isSameOrInside(v.path, fd)))
+    for (let item of items) {
         if (isBadLink(item)) {
-            return MSG_SRC_LINK
+            return { error: MSG_SRC_LINK, items, temps }
         }
         if (isOther(item)) {
-            return MSG_SRC_OTHER
+            return { error: MSG_SRC_OTHER, items, temps }
         }
     }
-    return ''
+    return { error: '', items, temps }
 }
 
 
-export { treeSrc }
-export default getSrcLinkError
+export { MSG_SRC_STATE }
+export default readSrc

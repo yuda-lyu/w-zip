@@ -473,10 +473,10 @@ describe('zipStream', function() {
             let fdIn = mkTree(`${fd}/in`)
             let fpTar = `${fd}/a.zip`
             fs.writeFileSync(fpTar, 'existing')
-            let readError = (fp, nth) => fp.replaceAll('\\', '/').endsWith('/d1/f1.bin') && nth === 2 ? new Error('mock read failure') : null
+            let readError = (fp, nth) => fp.replaceAll('\\', '/').endsWith('/d1/f1.bin') && nth === 2 ? Object.assign(new Error('mock read failure'), { code: 'EIO' }) : null
             let sw = await spyWriteStream(() => spyFs(() => mm.zipFolder(fdIn, fpTar), { readError }))
             let st = sw.result
-            assert.match(errMsg(st.error), /mock read failure/)
+            assert.strict.deepEqual([errMsg(st.error), st.error.code], ['can not read the state of fpSrc', 'EIO'])
             assert.ok(st.opened >= 2, `應已開啟至少2個來源檔, 實際${st.opened}`)
             assert.strict.equal(st.closed, st.opened, '來源檔案代號開啟/關閉數')
             assert.strict.deepEqual([sw.opened, sw.closed], [1, 1], '寫入串流開啟/關閉數')
@@ -490,16 +490,16 @@ describe('zipStream', function() {
             let fdIn = mkTree(`${fd}/in`)
             let fpTar = `${fd}/a.zip`
             fs.writeFileSync(fpTar, 'existing')
-            let openError = (fp) => fp.replaceAll('\\', '/').endsWith('/d2/f2.bin') ? new Error('mock open failure') : null
+            let openError = (fp) => fp.replaceAll('\\', '/').endsWith('/d2/f2.bin') ? Object.assign(new Error('mock open failure'), { code: 'EBUSY' }) : null
             let sw = await spyWriteStream(() => spyFs(() => mm.zipFolder(fdIn, fpTar), { openError }))
             let st = sw.result
-            assert.match(errMsg(st.error), /mock open failure/)
+            assert.strict.deepEqual([errMsg(st.error), st.error.code], ['can not read the state of fpSrc', 'EBUSY'])
             assert.strict.equal(st.closed, st.opened, '來源檔案代號開啟/關閉數')
             assert.strict.deepEqual([sw.opened, sw.closed], [1, 1], '寫入串流開啟/關閉數')
             assert.strict.equal(fs.readFileSync(fpTar, 'utf8'), 'existing')
             assert.strict.deepEqual(listWzip(fd), [])
             let st1 = await spyFs(() => mm.zipFile(`${fdIn}/d0/f0.bin`, fpTar), { openError: () => new Error('mock open failure') })
-            assert.match(errMsg(st1.error), /mock open failure/)
+            assert.strict.equal(errMsg(st1.error), 'can not read the state of fpSrc')
             assert.strict.equal(fs.readFileSync(fpTar, 'utf8'), 'existing')
             assert.strict.deepEqual(listWzip(fd), [])
         })
@@ -536,9 +536,8 @@ describe('zipStream', function() {
             assert.strict.deepEqual(fs.readdirSync(fd), [])
         })
 
-        //規格: 同上; 加入項目之過程發生壓縮器以外之錯誤(如列舉來源資料夾失敗, 壓縮器未中止寫入串流)時, 仍須reject且關閉寫入串流, 不得永不結束; 訊息為讀不到來源之固定訊息並帶錯誤碼, 不帶路徑(R15)
-        //來源資料夾列舉2次: 寫出前之來源連結檢查(失敗時不開寫入串流)與寫出中之列舉(失敗時寫入串流須關閉)
-        for (let [label, failAt, streams] of [['寫出前之來源檢查', 1, [0, 0]], ['寫出中', 2, [1, 1]]]) {
+        //規格: 同上; 列舉來源資料夾失敗時reject讀不到來源之固定訊息並帶錯誤碼, 不帶路徑(R15); 來源只於寫出前列舉一次, 失敗時不開寫入串流
+        for (let [label, failAt, streams] of [['寫出前', 1, [0, 0]]]) {
             it(`ER08 列舉來源資料夾失敗(${label})時reject, 寫入串流已關閉或未開啟, 既有目標不變, 暫存清除`, async function() {
                 let fd = `${fdTmp}/er08-${failAt}`
                 let fdIn = mkTree(`${fd}/in`)
@@ -609,14 +608,14 @@ describe('zipStream', function() {
         })
 
         //規格: JSDoc「操作失敗時」, 失敗原因須可辨識; 加入來源檔案失敗且關閉該檔案又失敗時reject為原始錯誤而非關閉錯誤, 僅關閉失敗時reject為關閉錯誤, 兩者皆不變動既有目標
-        it('ER10 讀取失敗並同時關閉失敗時reject為原始讀取錯誤, 僅關閉失敗時reject為關閉錯誤', async function() {
+        it('ER10 讀取失敗並同時關閉失敗時reject為讀取之失敗, 僅關閉失敗時reject為關閉錯誤', async function() {
             let fd = `${fdTmp}/er10`
             let fdIn = mkTree(`${fd}/in`)
             let fpTar = `${fd}/a.zip`
             let fpSrc = `${fdIn}/d0/f0.bin`
             fs.writeFileSync(fpTar, 'existing')
-            let st = await spyFs(() => mm.zipFile(fpSrc, fpTar), { readError: (fp, nth) => nth === 2 ? new Error('mock read failure') : null, closeError: () => new Error('mock close failure') })
-            assert.match(errMsg(st.error), /mock read failure/)
+            let st = await spyFs(() => mm.zipFile(fpSrc, fpTar), { readError: (fp, nth) => nth === 2 ? Object.assign(new Error('mock read failure'), { code: 'EIO' }) : null, closeError: () => new Error('mock close failure') })
+            assert.strict.deepEqual([errMsg(st.error), st.error.code], ['can not read the state of fpSrc', 'EIO'])
             assert.strict.equal(st.closed, st.opened)
             let st2 = await spyFs(() => mm.zipFile(fpSrc, fpTar), { closeError: () => new Error('mock close failure') })
             assert.match(errMsg(st2.error), /mock close failure/)

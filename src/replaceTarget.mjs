@@ -12,6 +12,7 @@ import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsRenameFolderSafe from 'wsemi/src/fsRenameFolderSafe.mjs'
+import isPidAlive from 'wsemi/src/isPidAlive.mjs'
 import strleft from 'wsemi/src/strleft.mjs'
 
 
@@ -23,8 +24,12 @@ let MSG_REPLACE = 'failed to replace fpTar'
 let MSG_STATE = 'can not read the state of fpTar'
 
 
-//activeTemps, 同行程進行中之暫存資料夾(絕對路徑; 六個入口皆由replaceTarget建立並登記, 結束時含失敗移除), 供zipFolder列舉來源時排除(見listTempFrames)
-let activeTemps = new Set()
+//RE_TEMP, genName所產生之暫存資料夾名稱之樣式(行程pid、毫秒時間、隨機碼), 供isActiveTemp辨認
+let RE_TEMP = /\.wzip-tmp-(\d+)-\d{13}-[0-9a-z]{0,6}$/
+
+
+//MS_RECENT, 暫存資料夾於此時間內仍有變動者視為使用中(毫秒): 建立者於他機或他容器時, 其pid於本機查不到
+let MS_RECENT = 10 * 60 * 1000
 
 
 //CODES_UP, realPathOf取不到某層之實體路徑時往上層退之錯誤碼; 其餘錯誤碼(EPERM、EBUSY、EMFILE、ELOOP、ENAMETOOLONG、UNKNOWN等)皆為讀不到
@@ -265,10 +270,29 @@ function inFrame(p, fdRoot) {
 }
 
 
-//listTempFrames, 同行程全部進行中之暫存資料夾(六個入口, 含本次), 以fdRoot之字面寫法表達(inFrame), 供zipFolder列舉來源時排除: 目標位於來源資料夾內者其暫存亦位於其內
-//只認進行中之集合, 不以名稱樣式認定: 名稱相似者可能為使用者之資料
-function listTempFrames(fdRoot) {
-    return Array.from(activeTemps).map((fd) => inFrame(fd, fdRoot))
+//isActiveTemp, 資料夾fd是否為本套件使用中之暫存資料夾, 供zipFolder列舉來源時排除(目標位於來源資料夾內者其暫存亦位於其內): 名稱合於RE_TEMP, 且建立者之行程仍在, 或其本身或第一層內容於MS_RECENT內有變動(取不到者亦視為使用中: 剛被其建立者移除或正在寫入)
+//由名稱辨認而不由本模組之變數登記: 同一行程內可能載入兩份本套件(原始碼與打包檔、不同版本), 他行程亦可能同時使用, 皆無從共用變數
+//只看名稱不足以認定: 行程已結束且久未變動者為殘留, 照來源之一般內容收入; 名稱相似而不合樣式者為使用者之資料
+function isActiveTemp(fd) {
+    let m = RE_TEMP.exec(path.basename(fd))
+    if (m === null) {
+        return false
+    }
+    if (isPidAlive(m[1])) {
+        return true
+    }
+    try {
+        return [fd, ...fs.readdirSync(fd).map((v) => path.join(fd, v))].some((p) => Date.now() - fs.lstatSync(p).mtimeMs < MS_RECENT)
+    }
+    catch (err) {
+        return true
+    }
+}
+
+
+//isRoot, 絕對路徑p是否為磁碟或分享之根: '\\?\UNC\伺服器\分享'與'\\.\UNC\伺服器\分享'之根於path.parse只取到'UNC\'而認不出, 另行判定
+function isRoot(p) {
+    return path.parse(p).root === p || /^\\\\[?.]\\UNC\\[^\\]+\\[^\\]+$/i.test(p)
 }
 
 
@@ -312,7 +336,7 @@ function getTargetError(fpTar, fpSrc) {
     let cwd = process.cwd()
     let frames = [[fpTarAbs, fpSrcAbs, cwd], [realPathOf(fpTarAbs), realPathOf(fpSrcAbs), realPathOf(cwd)]]
     for (let [t, s, c] of frames) {
-        if (path.parse(t).root === t) {
+        if (isRoot(t)) {
             return 'unsafe fpTar'
         }
         if (isSameOrInside(c, t)) {
@@ -350,11 +374,51 @@ function addLeftovers(err, leftovers) {
 }
 
 
-//replaceTarget, 於目標同層之暫存資料夾產出結果, 成功後才以結果取代目標, 失敗時刪除暫存而不變動既有目標; 失敗而暫存或備份清不掉者, 錯誤帶leftovers(見addLeftovers)
-//fun(fpOut)須於fpOut產出結果(壓縮檔或解壓資料夾), fpOut與目標同名(7z依副檔名決定格式)
+//hidePath, 檔案系統之錯誤改為固定訊息MSG_REPLACE之Error(錯誤碼帶於code): 其訊息帶完整路徑(Error之path有值), 或為寫入已開啟之檔案時之失敗(如磁碟滿, 只有syscall而沒有path); 其餘(固定字串、7z之失敗、讀不到來源等)照原值
+function hidePath(err) {
+    if (typeof err?.path !== 'string' && typeof err?.syscall !== 'string') {
+        return err
+    }
+    try {
+        return chkFsResult({ error: err }, MSG_REPLACE) //恆拋錯
+    }
+    catch (e) {
+        return e
+    }
+}
+
+
+//listMissing, 資料夾fd與其各層上層中不存在者, 由內而外(不含根); 讀不到狀態者無從得知是否存在, 該層與其上皆不列入
+function listMissing(fd) {
+    let r = []
+    try {
+        for (let cur = fd; path.dirname(cur) !== cur && !fs.lstatSync(cur, { throwIfNoEntry: false }); cur = path.dirname(cur)) {
+            r.push(cur)
+        }
+    }
+    catch (err) {}
+    return r
+}
+
+
+//removeEmpty, 移除本次建立之各層上層資料夾fds(由內而外)中仍為空者; 已有他項(如另一呼叫之目標或暫存)者移除不了而留下
+function removeEmpty(fds) {
+    for (let fd of fds) {
+        try {
+            fs.rmdirSync(fd)
+        }
+        catch (err) {}
+    }
+}
+
+
+//replaceTarget, 於目標同層之暫存資料夾產出結果, 成功後才以結果取代目標, resolve為{ result, fpFinal }: result為fun之結果, fpFinal為產物實際所在之絕對路徑
+//失敗時刪除暫存與本次建立而仍為空之上層資料夾, 不變動既有目標; 失敗而暫存或備份清不掉者, 錯誤帶leftovers(見addLeftovers)
+//fun(fpOut, fdNew)須於fpOut產出結果(壓縮檔或解壓資料夾), fpOut與落點同名(7z依副檔名決定格式); fdNew為本次建立之最上層資料夾, 沒有建立者為空字串
 //kind為產物之種類: 'file'(壓縮檔, 目標為既有資料夾或連結時reject)或'folder'(解壓資料夾, 目標為既有檔案或連結時reject, 為既有資料夾時整個取代)
-//chkSrc為選配之來源內容檢查, 回傳非空字串即reject該字串; 於目標檢查之後、建立資料夾與寫出之前執行
-async function replaceTarget(fpTar, fpSrc, fun, kind, chkSrc) {
+//opt.chkSrc為選配之來源內容檢查, 回傳非空字串即reject該字串; 於目標檢查之後、建立資料夾與寫出之前執行
+//opt.getLanding為選配之落點函數, 由目標之絕對路徑回傳產物實際之位置(7z之補名); 未給即目標本身
+async function replaceTarget(fpTar, fpSrc, fun, kind, { chkSrc, getLanding } = {}) {
 
     //check kind, 程式誤用
     if (kind !== 'file' && kind !== 'folder') {
@@ -372,6 +436,20 @@ async function replaceTarget(fpTar, fpSrc, fun, kind, chkSrc) {
         return Promise.reject(errKind)
     }
 
+    //landing, 落點與目標不同者(7z補名)須同樣通過位置與種類檢查(落點可能為來源、來源之上層或既有資料夾)
+    if (getLanding) {
+        fpTar = toDriveForm(getLanding(fpTar))
+        let errLand = getTargetError(fpTar, fpSrc) || getKindError(fpTar, kind)
+        if (errLand !== '') {
+            return Promise.reject(errLand)
+        }
+    }
+
+    //check, 落點之名稱: Windows其他程式開不了之名稱(尾端為點或空白、無副檔名之保留裝置名)於產出前即拒收; isDeviceForm之目標wsemi之函數不收而以原生函數處理, 不套用
+    if (!isDeviceForm(fpTar) && chkPath(fpTar, 'fpTar', { winName: true }) !== '') {
+        throw new Error(MSG_REPLACE)
+    }
+
     //check, 來源內容
     if (chkSrc) {
         let errSrc = chkSrc()
@@ -380,35 +458,37 @@ async function replaceTarget(fpTar, fpSrc, fun, kind, chkSrc) {
         }
     }
 
-    //mkdir, 目標上層資料夾不存在時建立: 經wsemi之fsCreateFolder, 其於Windows拒收其他程式開不了之名稱(尾端為點或空白、無副檔名之保留裝置名), 先於建立與產出, 不留下刪不掉之空資料夾
-    //isDeviceForm之目標wsemi視為受保護路徑, 照用原生建立; 已為資料夾者(含指向資料夾之連結, fsCreateFolder不收)不需建立
     let fdUp = path.dirname(fpTar)
-    if (isDeviceForm(fpTar)) {
-        fs.mkdirSync(fdUp, { recursive: true })
-    }
-    else if (!fsIsFolder(fdUp, { followLink: true })) {
-        chkFsResult(fsCreateFolder(fdUp), MSG_REPLACE)
-    }
-
-    //fdTemp
-    let fdTemp = genName(fpTar, 'tmp')
-    fs.mkdirSync(fdTemp)
-    activeTemps.add(fdTemp)
-
+    let news = []
+    let fdTemp = ''
     let leftovers = []
     try {
 
-        //fun
-        let r = await fun(path.join(fdTemp, path.basename(fpTar)))
+        //mkdir, 目標上層資料夾不存在時建立: 經wsemi之fsCreateFolder; isDeviceForm之目標不套用其名稱限制(同上方落點名稱之檢查), 照用原生建立; 已為資料夾者(含指向資料夾之連結, fsCreateFolder不收)不需建立
+        news = listMissing(fdUp)
+        if (isDeviceForm(fpTar)) {
+            fs.mkdirSync(fdUp, { recursive: true })
+        }
+        else if (!fsIsFolder(fdUp, { followLink: true })) {
+            chkFsResult(fsCreateFolder(fdUp), MSG_REPLACE)
+        }
 
-        //product, 取暫存資料夾內唯一之產出, 7z於目標無副檔名時會自行補'.7z', 沿用其命名
+        //fdTemp
+        let fd = genName(fpTar, 'tmp')
+        fs.mkdirSync(fd)
+        fdTemp = fd
+
+        //fun
+        let result = await fun(path.join(fdTemp, path.basename(fpTar)), news.length > 0 ? news[news.length - 1] : '')
+
+        //product, 取暫存資料夾內唯一之產出
         let items = fs.readdirSync(fdTemp)
         if (items.length !== 1) {
             throw new Error(`invalid output count[${items.length}]`)
         }
 
-        //fpFinal, 實際落點(7z補名後與目標不同), 須同樣通過目標之位置與種類檢查(落點可能為來源、來源之上層或既有資料夾), 先於任何刪除與改名
-        let fpFinal = path.join(path.dirname(fpTar), items[0])
+        //fpFinal, 以實際產出之名稱為準; 產出期間目標可能已被換成他項, 故再檢查一次位置與種類, 先於任何刪除與改名
+        let fpFinal = path.join(fdUp, items[0])
         errTar = getTargetError(fpFinal, fpSrc)
         if (errTar !== '') {
             throw errTar
@@ -424,19 +504,17 @@ async function replaceTarget(fpTar, fpSrc, fun, kind, chkSrc) {
         //remove temp, 刪除失敗不影響已完成之取代
         removeQuiet(fdTemp, true)
 
-        return r
+        return { result, fpFinal }
     }
     catch (err) {
-        if (!removeQuiet(fdTemp, true)) {
+        if (fdTemp !== '' && !removeQuiet(fdTemp, true)) {
             leftovers.push(fdTemp)
         }
-        throw addLeftovers(err, leftovers)
-    }
-    finally {
-        activeTemps.delete(fdTemp)
+        removeEmpty(news)
+        throw addLeftovers(hidePath(err), leftovers)
     }
 }
 
 
-export { getTargetError, isSameOrInside, inFrame, realPathOf, uncLocalToDrive, listTempFrames }
+export { getTargetError, isRoot, isSameOrInside, inFrame, realPathOf, uncLocalToDrive, isActiveTemp }
 export default replaceTarget

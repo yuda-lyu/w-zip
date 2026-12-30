@@ -5,7 +5,7 @@ import { spawnSync } from 'child_process'
 
 //mutateZip, 變異驗證: 於test/_tmp/mut/依src/mZip.mjs產生各變異版(退回整包組於記憶體、不關閉代號等), 以環境變數WZIP_MOD指向各變異版執行test/unit-zipStream.test.mjs, 彙整轉紅之測試編號, 每個變異版都應至少使一條測試轉紅
 //用法: node test/tools/mutateZip.mjs [變異編號前綴, 例如M4], 逐版執行日誌寫至./tmp/mutation-<編號>.log, 彙總寫至./tmp/mutation-result.txt
-//src/mZip.mjs修改後, 下列變異之樣式(from)可能不再命中而丟出錯誤, 須同步更新樣式
+//src/mZip.mjs修改後, 下列變異之樣式(from)可能不再命中而丟出錯誤, 須同步更新樣式; 使用中之暫存之排除見mutateReplaceTarget.mjs之M10、M11、M118至M122
 process.chdir(path.resolve(import.meta.dirname, '../..'))
 
 let fdMut = './test/_tmp/mut'
@@ -54,9 +54,6 @@ let mutants = {
     ],
     'M7-大小為0之檔案不讀至檔尾': [
         [`createFileReader(fp, true)`, `createFileReader(fp, false)`],
-    ],
-    'M8-並發時不排除他方暫存': [
-        [`!fdTempFrames.some((fdTemp) => isSameOrInside(p, fdTemp))`, `!isSameOrInside(p, inFrame(path.dirname(fpOut), fdSrcAbs))`],
     ],
     'M9-關閉錯誤蓋掉原始錯誤': [
         [addFileBody, `        try {\n            await zipWriter.add(name, fr.reader)\n        }\n        finally {\n            await fr.close()\n        }`],

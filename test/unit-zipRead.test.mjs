@@ -310,24 +310,25 @@ describe('zipRead', function() {
             assert.strict.equal(await wz.mZip.readEntry(new Uint8Array(b), 'file1(中文).txt'), exp)
         })
 
-        it('P04a 找不到項目時reject並含項目名稱', async function() {
-            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipFolder, 'nope.txt')), 'entry not found: nope.txt')
-            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipEmpty, 'nope.txt')), 'entry not found: nope.txt')
+        //規格: 任務ZNd5; 跨套件規格〈輸入參數之檢測機制〉K9「錯誤訊息不回顯輸入值」
+        it('P04a 找不到項目時reject固定字串, 不帶輸入值', async function() {
+            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipFolder, 'nope.txt')), 'entry not found')
+            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipEmpty, 'nope.txt')), 'entry not found')
         })
 
-        it('P04b 項目為資料夾時reject', async function() {
-            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipFolder, 'folder1/folder2/')), 'entry is directory: folder1/folder2/')
+        it('P04b 項目為資料夾時reject固定字串, 不帶輸入值', async function() {
+            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipFolder, 'folder1/folder2/')), 'entry is directory')
         })
 
         it('P06a 以/路徑精確比對, 反斜線、前導/、大小寫不同皆視為找不到', async function() {
             for (let name of ['folder1\\folder2\\f2-1.xlsx', '/folder1/f1-1.xlsx', 'FOLDER1/f1-1.xlsx']) {
-                assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipFolder, name)), `entry not found: ${name}`)
+                assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipFolder, name)), 'entry not found')
             }
         })
 
         it('P11a 以反斜線分隔之項目以/路徑讀取', async function() {
             assert.strict.equal(await wz.mZip.readEntry(fpZipBackslash, 'a/b.txt'), 'bbb')
-            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipBackslash, 'dir/')), 'entry is directory: dir/')
+            assert.strict.equal(await getRejection(wz.mZip.readEntry(fpZipBackslash, 'dir/')), 'entry is directory')
         })
 
         it('P05e ZipCrypto未壓縮項目: 可通過驗證位元組之錯誤密碼仍reject, 正確密碼可讀', async function() {

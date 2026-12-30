@@ -14,7 +14,7 @@ function readOpt(tag, opt, spec = {}) {
             o.level = rd.strictInt('level', spec.level, { min: 0, max: 9 }, 'an integer from 0 to 9')
         }
         if (spec.type !== undefined) {
-            o.type = rd.strict('type', spec.type, (v) => v === 'text' || v === 'u8', '\'text\' or \'u8\'')
+            o.type = rd.strictEnum('type', spec.type, ['text', 'u8'], '\'text\' or \'u8\'')
         }
         o.pw = rd.strict('pw', '', isstr, 'a string')
     }

@@ -487,7 +487,7 @@ describe('mZip', function() {
             let out = execFileSync(process.execPath, [script, fd], { encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
             let r = JSON.parse(out.trim().split('\n').pop())
             let root = path.parse(fd).root
-            assert.strict.deepEqual(r.listed, [root, root]) //確以根目錄為來源列舉: 來源連結檢查(寫出前)與寫出壓縮檔各一次
+            assert.strict.deepEqual(r.listed, [root]) //確以根目錄為來源列舉, 且只於寫出前列舉一次
             let rel = path.relative(root, path.join(fd, 'd')).split(path.sep).join('/')
             assert.strict.deepEqual(r.names, [`${rel}/`, `${rel}/f.txt`])
             await wz.mZip.listEntries(path.join(fd, 'root.zip')) //無不安全路徑項目, 本套件可讀回
@@ -566,7 +566,7 @@ describe('mZip', function() {
                 fs.mkdirSync(fd, { recursive: true })
                 fs.writeFileSync(`${fdTmp}/uz10/bad${i}.zip`, await make(name))
                 assert.match(errMsg(await getRejection(wz.mZip.unzip(`${fdTmp}/uz10/bad${i}.zip`, `${fd}/box/out`))), /Unsafe filename/, name)
-                assert.strict.deepEqual(treeOf(fd), ['box/'], name)
+                assert.strict.deepEqual(treeOf(fd), [], name) //本次建立之上層資料夾box亦移除
             }
             let fd = `${fdTmp}/uz10/ok`
             fs.mkdirSync(fd, { recursive: true })

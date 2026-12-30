@@ -234,6 +234,22 @@ describe('busyTarget', function() {
                     assert.strict.deepEqual(await zipNames(`${c.fd}/g.zip`), ['a.txt'])
                     await wz.mZip.unzip(`${c.fd}/g.zip`, `${fdForm}\\out`)
                     assert.strict.deepEqual(fs.readdirSync(`${c.fd}/out`), ['a.txt'])
+
+                    //目標之上層資料夾尚不存在時建立
+                    assert.ok(String(await wz.mZip.zipFile(fpSrc, `${fdForm}\\n1\\n2\\n.zip`)).startsWith('done: '))
+                    assert.strict.deepEqual(await zipNames(`${c.fd}/n1/n2/n.zip`), ['a.txt'])
+
+                    //此形式不套用名稱之限制(R12): 上層資料夾之名稱以點結尾者照建立(只於磁碟區GUID形式成立, 裝置命名空間形式由系統去除尾端之點)
+                    if (form === '磁碟區GUID') {
+                        try {
+                            assert.ok(String(await wz.mZip.zipFile(fpSrc, `${fdForm}\\c.\\n.zip`)).startsWith('done: '))
+                            assert.ok(fs.existsSync(`${fdForm}\\c.\\n.zip`))
+                            assert.ok(fs.readdirSync(c.fd).includes('c.'))
+                        }
+                        finally {
+                            fs.rmSync(`\\\\?\\${abs}\\c.`, { recursive: true, force: true }) //一般形式之路徑刪不掉尾端為點之名稱
+                        }
+                    }
                 })
             })
         }

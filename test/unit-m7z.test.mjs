@@ -427,7 +427,6 @@ describe('m7z', function() {
                     ['7z改寫後相同之字元', ['a1b', 'a2b'], [['a1b', 'a?b'], ['a2b', 'a_b']]],
                     ['7z改寫後相同之尾端點', ['t.txt1', 't.txt2'], [['t.txt1', 't.txt.'], ['t.txt2', 't.txt_']]],
                     ['7z改寫後相同之保留名', ['aaa.txt', '_aux.txt'], [['aaa.txt', 'AUX.txt']]],
-                    ['7z改寫後相同之控制字元', ['a1b', 'a_b'], [['a1b', 'a\u0001b']]],
                     ['名稱為點之檔案', ['a', '_'], [['a', '.']]],
                 ]) {
                     let fd = `${fdTmp}/mz22/${id}`
@@ -438,6 +437,42 @@ describe('m7z', function() {
                     assert.strict.deepEqual(treeOf(fd), ['in.zip', 'out/', 'out/old.txt'], id)
                     assert.strict.equal(fs.readFileSync(`${fd}/out/old.txt`, 'utf8'), 'original', id)
                 }
+            })
+
+            //規格: R16「項目名稱含控制字元者, 7z之清單看不出實際名稱, 一律於解壓前拒收」(任務E/2), 不論有無同位置之項目、於檔名或上層資料夾名; 既有目標不變
+            it('MZ26 項目名稱含控制字元之壓縮檔reject固定字串, 既有目標不變', async function() {
+                this.timeout(120000)
+                let bad = async (id, u8, ext = 'zip') => {
+                    let fd = path.resolve(fdTmp, 'mz26', id)
+                    fs.mkdirSync(`${fd}/out`, { recursive: true })
+                    fs.writeFileSync(`${fd}/out/old.txt`, 'original')
+                    fs.writeFileSync(`${fd}/in.${ext}`, u8)
+                    assert.strict.equal(await getRejection(wz.m7z.unzip(`${fd}/in.${ext}`, `${fd}/out`)), 'invalid fpSrc: must not contain an entry whose name has a control character', id)
+                    assert.strict.deepEqual(treeOf(fd), [`in.${ext}`, 'out/', 'out/old.txt'], id)
+                    assert.strict.equal(fs.readFileSync(`${fd}/out/old.txt`, 'utf8'), 'original', id)
+                }
+                for (let [id, name] of [['lf', 'a\nb.txt'], ['cr', 'a\rb.txt'], ['tab', 'a\tb.txt'], ['u0001', 'a\u0001b.txt'], ['u001f', 'a\u001fb.txt'], ['尾端', 'a.txt\n'], ['資料夾名', 'd\nx/a.txt'], ['深層資料夾名', 'p/d\tx/q/a.txt']]) {
+                    await bad(id, await makeItemsZip([name, 'ok.txt']))
+                }
+                await bad('換行與底線', await makeItemsZip(['a\nb.txt', 'a_b.txt']))
+                await bad('資料夾項', await makeItemsZip(['ok.txt', 'd\nx/']))
+                for (let ext of ['7z', 'tar']) {
+                    let fd = path.resolve(fdTmp, 'mz26', `make-${ext}`)
+                    fs.mkdirSync(fd, { recursive: true })
+                    fs.writeFileSync(`${fd}/x.txt`, 'x')
+                    assert.strict.equal(run7z(['a', `${fd}/m.${ext}`, `${fd}/x.txt`, '-y']).code, 0, ext)
+                    assert.strict.equal(run7z(['rn', `${fd}/m.${ext}`, 'x.txt', 'x\ny.txt', '-y']).code, 0, ext)
+                    await bad(`格式${ext}`, fs.readFileSync(`${fd}/m.${ext}`), ext)
+                }
+            })
+
+            //規格: 同上之對照: U+0020以上之字元不屬控制字元, 照常解壓
+            it('MZ27 項目名稱含空白、底線、非ASCII之分行符號者照常解壓', async function() {
+                this.timeout(60000)
+                let names = ['a b.txt', 'a_b.txt', 'a\u007fb.txt', 'a\u0085b.txt', 'a\u2028b.txt']
+                fs.writeFileSync(`${fdTmp}/mz27.zip`, await makeItemsZip(names))
+                await wz.m7z.unzip(`${fdTmp}/mz27.zip`, `${fdTmp}/mz27Out`)
+                assert.strict.deepEqual(treeOf(`${fdTmp}/mz27Out`), [...names].sort())
             })
 
             //規格: 同MZ22; 7z列出時7z格式與tar各以不同欄位標示資料夾

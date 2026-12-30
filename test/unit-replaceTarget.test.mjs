@@ -260,7 +260,7 @@ describe('replaceTarget', function() {
 
     describe('他呼叫進行中之暫存', function() {
 
-        //規格: R4b「列舉來源時排除同行程全部進行中之暫存(六個入口共用同一集合), 不以名稱樣式排除」
+        //規格: R4b「列舉來源時排除使用中之暫存(六個入口皆由replaceTarget建立, 以名稱樣式與建立者之狀態辨認), 名稱相似者照收」
         //hold, 以replaceTarget本身持有一個進行中之暫存(內含未完成之產出)直到fun結束; 六個入口之暫存皆由此建立
         let hold = async (tar, src, kind, fun) => {
             let release
@@ -332,10 +332,6 @@ describe('replaceTarget', function() {
             await hold(path.join(src, 'theirs'), path.join(fd, 'other.txt'), 'file', async () => {})
             await wz.mZip.zipFolder(src, path.join(fd, 'o.zip'))
             assert.ok((await zipEntries(path.join(fd, 'o.zip'))).some((e) => e.filename === 'src/theirs'))
-            let { listTempFrames } = await import('../src/replaceTarget.mjs')
-            assert.strict.deepEqual(listTempFrames(src), []) //結束(含失敗)後移出集合, 不隨呼叫次數累積
-            await getRejection(replaceTarget(path.join(src, 'bad'), path.join(fd, 'other.txt'), () => Promise.reject('bad'), 'file'))
-            assert.strict.deepEqual(listTempFrames(src), [])
         })
 
     })
@@ -489,6 +485,7 @@ describe('replaceTarget', function() {
             }
             fs.writeFileSync(path.join(fdW, 'src', 'a.txt'), 'x')
             fs.writeFileSync(path.join(fdW, 'src7', 'a.txt'), 'x')
+            fs.mkdirSync(path.join(fdW, 'src', `t.wzip-tmp-${process.pid}-1700000000000-abc123`)) //使用中之暫存(建立者為本行程)
             let script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'wiringIsPathInside.mjs')
             let out = execFileSync(process.execPath, [script, fdW, has7z() ? '7z' : ''], { encoding: 'utf8', timeout: 25000, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
             r = JSON.parse(out.trim().split('\n').pop())

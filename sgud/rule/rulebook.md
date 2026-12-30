@@ -9,7 +9,7 @@
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
 | `rulebook.md`(本檔) | 總說明、壓縮寫出側之記憶體與產物、輸入空間表、列舉層數、讀取側盤點、opt 讀取、變更紀錄 | R1～R4、R4b、R6、R7、R9、R8、R11、〈變更紀錄〉 |
-| `rulebook_path.md` | 不同項目落在同一位置、來源內連結、反斜線、路徑判定與逃逸檢查 | R16、R13、R14、R10 |
+| `rulebook_path.md` | 不同項目落在同一位置、來源內連結、反斜線與還原不了之名稱、路徑判定與逃逸檢查、交給 7z 之參數 | R16、R13、R14、R10、R17 |
 | `rulebook_target.md` | replaceTarget 機制、目標種類與落點、狀態讀不到 | R5、R12、R15 |
 
 ## R1 壓縮寫出側不得整包組於記憶體(記憶體用量不隨總容量增加)
@@ -25,8 +25,9 @@
   | `Grep "new ZipWriter" src/mZip.mjs` | 僅 `writeZip` 1 處 | 已套 |
   | `Grep "zipWriter.add" src/mZip.mjs` | `zipFolder` 之目錄項(無內容)、`addFile` 之檔案 | 已套 |
 
+- 規則(2026-12-30 起):不以 zip.js 之 `configure` 設定,改於每次建立讀寫元件時給 `useWebWorkers: false`(`writeZip`、`unzip`、`readZip` 三處,值取自 `src/mZip.mjs` 之 `useWebWorkers`):`configure` 為全域設定,載入本套件即改掉同行程其他使用者之設定,他人改回者亦會使本套件用起 web worker.盤點:`git grep -nE "configure|useWebWorkers" -- src`(`configure` 只出現於註解).測試:`unit-m7zArgs.test.mjs` MA10(`test/tools/wiringWorkers.mjs`:他人開啟 web worker 時本套件各函數建立 0 個,其後他人直接使用仍會建立);變異 M177.
 - 對應測試:`test/unit-zipStream.test.mjs` MEM01(zipFolder 64→256 MB)、MEM02(zipFile 64→256 MB)、MEM03(zipFolder+密碼 384 MB)、ED04(選用 `WZIP_TEST_BIG=1`,單檔 2 GiB+1 位元組);指令 `npx mocha --no-parallel test/unit-zipStream.test.mjs --timeout 180000 --grep MEM`.
-- 變異:`node test/tools/mutateZip.mjs [M編號]`(M1–M9,各自須使至少一條測試轉紅;2026-10-20 全數轉紅:M1 輸出整包組於記憶體→MEM01–03 等、M2 輸入整檔讀入→MEM02 等、M3 不關閉讀取代號、M4 不 destroy、M5 不等 close、M6 未知大小串流→EQ01、M7→ED06、M8→ER09、M9→ER10).`src/mZip.mjs` 改動後樣式可能不再命中而丟錯,須同步更新該工具之樣式;變異版之相對匯入由工具一律改指 `src/`,新增匯入不需改工具.
+- 變異:`node test/tools/mutateZip.mjs [M編號]`(M1–M7、M9,各自須使至少一條測試轉紅;M8 於 2026-12-30 移除,使用中之暫存之排除改由 `mutateReplaceTarget.mjs` M10、M11、M118–M122 驗;2026-10-20 全數轉紅:M1 輸出整包組於記憶體→MEM01–03 等、M2 輸入整檔讀入→MEM02 等、M3 不關閉讀取代號、M4 不 destroy、M5 不等 close、M6 未知大小串流→EQ01、M7→ED06、M8→ER09、M9→ER10).`src/mZip.mjs` 改動後樣式可能不再命中而丟錯,須同步更新該工具之樣式;變異版之相對匯入由工具一律改指 `src/`,新增匯入不需改工具.
 
 ## R2 項目大小須於加入前已知(產物不變:不得強制 zip64)
 
@@ -46,8 +47,11 @@
 
 ## R4b 同行程並發之暫存排除與虛擬檔案
 
-- 規則:`mZip.zipFolder`、`m7z.zipFolder` 列舉來源時須排除同行程所有進行中之暫存資料夾,不只自己的(ER09、RT26,變異 `mutateZip` M8 與 M118、M120、M121).集合之單一擁有者為 `src/replaceTarget.mjs` 之 `activeTemps`:六個入口之暫存皆由 `replaceTarget` 建立並登記,結束(含失敗)即移除(RT27,M119);兩個 `zipFolder` 只經 `listTempFrames(fdSrc)` 取用(以來源之字面寫法表達).不以名稱樣式排除(名稱相似之使用者資料須照收,RT26、M122).
-- 站點:`mZip.mjs` `zipFolder`(列舉時濾除)、`m7z.mjs` `getExcludes`(每個暫存各一個 `-x!<壓縮檔內路徑>`;本次目標不在來源內者亦排除他呼叫之暫存).已知限制:7z 起動之後才由他呼叫建立之暫存無從排除.
+- 規則(2026-12-30 起):`mZip.zipFolder`、`m7z.zipFolder` 壓縮來源時須排除其內**使用中**之暫存資料夾,不只自己的,亦不限同一份模組或同一行程.由名稱辨認,單一擁有者為 `src/replaceTarget.mjs` 之 `isActiveTemp(fd)`:①名稱合於 `RE_TEMP`(`genName` 所產生之完整樣式:`.wzip-tmp-<pid>-<13 位毫秒時間>-<隨機碼>` 結尾);且②樣式內之行程仍在(wsemi `isPidAlive`),或其本身或第一層內容於 10 分鐘(`MS_RECENT`)內有變動,或讀不到.兩個 `zipFolder` 經 `src/chkSrcLinks.mjs` 之 `readSrc` 取得:`items` 不含使用中之暫存與其內容,`temps` 為其路徑.
+  - 不以模組內之變數登記(原 `activeTemps`,已移除):同行程載入兩份本套件(原始碼與打包檔、不同版本)時彼此看不到,他份未完成之內容會被收入或使壓縮失敗(SV02).
+  - 與殘留之處置不相反:行程已結束且久未變動者為殘留,照來源之一般內容收入(SV03);不只看名稱,名稱相似而不合樣式者為使用者之資料(SV03、RT26,變異 M122、M154).暫存內若有連結,不因之拒收整個來源(SV04).
+  - 測試:`unit-srcScope.test.mjs` SV02–SV05、`unit-replaceTarget.test.mjs` RT20、RT26、RT27、ER09;變異 M10、M11、M118–M122、M153–M155.
+- 站點:`chkSrcLinks.mjs` `readSrc`(列舉後濾除,兩入口共用)、`m7z.mjs` `getExcludes`(每個使用中之暫存各一個 `-x!<壓縮檔內路徑>`,7z 自行列舉來源故須以參數排除;本次目標不在來源內者亦排除).已知限制:7z 起動之後才由他呼叫建立之暫存無從排除;建立者在他機或他容器(pid 查不到)而暫存逾 10 分鐘沒有變動者視為殘留;pid 已被他行程重用者視為使用中,該殘留於該行程結束前不收入.
 - 規則:`addFile` 以 `createFileReader(fp, true)`,大小為 0 之檔案讀至檔尾(ED06,變異 M7);`readZip` 不用此選項.
 
 ## R6 測試資料
@@ -65,10 +69,10 @@
 | 項目數 | 3000、66067(≥ 65535,zip64 中央目錄) | ED03、ED07(`WZIP_TEST_BIG=1`) | 數十萬項(`fsTreeFolder` 清單為 O(項目數),舊版同) |
 | 結構 | 根空資料夾、巢狀空資料夾、深層 12 層、3000 檔、中文與特殊字元檔名;來源內之連結(R13) | EQ02、ED02、ED03、既有 ZD03/ZD04;S01–S16(R13) | 指向檔案之真實符號連結(本機無建立權限,S08 略過,以 lstat 替身之 S07 代之) |
 | 來源於壓縮期間變動 | 讀取中縮短 | ED05 | 增長(以開啟時大小為界)、原地改寫(非一致快照,已寫入 JSDoc) |
-| 失敗點 | 寫出中途、結束階段、讀取中途、開啟失敗、關閉失敗、列舉失敗、前置檢查、改名失敗;失敗後暫存或備份清不掉(R5) | ER01–ER12、既有 TG04;RT28–RT30、TK21、TK23、TK24、B08 | 磁碟真滿(以 mock 寫出失敗代之)、行程被強制終止(暫存殘留,已寫入 JSDoc) |
-| 並發 | 單一、多目標同時、同一目標同時、同一來源且目標在來源內;他呼叫(六個入口)之暫存在來源內(R4b) | ER07、ER09;RT26、RT27 | 跨行程(replaceTarget 既有限制) |
-| 平台 | Windows 11(本機);CI 為 ubuntu(7z 相關測試於非 Windows 略過) | 全部於 Windows 跑過 | Linux/macOS 本機實跑未做 |
-| 目標 | 已存在(檔案)、不存在、位於來源內;既有資料夾(空、非空)、連結(指向資料夾、懸空)、含 NUL(R12);狀態讀不到(R15);祖先為連結或 8.3 短名之別名(R10) | ER01/ER02、既有 ZF09/ZD08/TG08;TK01–TK13(R12);TK14–TK19(R15);PA01–PA11(R10) | 指向檔案之連結(本機無建立符號連結之權限,測試略過;與其他連結同走 `getKind` 之 `other` 分支)、目標為特殊項目(具名管道等);來源內之特殊項目見 R13 |
+| 失敗點 | 寫出中途、結束階段、讀取中途、開啟失敗、關閉失敗、列舉失敗、前置檢查、改名失敗;失敗後暫存或備份清不掉(R5);檔案系統之原生錯誤(上層、暫存、寫出、讀來源;R5、R15) | ER01–ER12、既有 TG04;RT28–RT30、TK21、TK23、TK24、B08;LD04–LD07、LD12、SV06、SV07 | 磁碟真滿(以 mock 寫出失敗代之)、行程被強制終止(暫存殘留,已寫入 JSDoc) |
+| 並發 | 單一、多目標同時、同一目標同時、同一來源且目標在來源內;他呼叫(六個入口)之暫存在來源內,含同行程另一份套件(R4b) | ER07、ER09;RT26、RT27;SV02–SV05 | 他行程同時寫同一目標(replaceTarget 既有限制) |
+| 平台 | Windows 11(本機);CI 為 ubuntu(7z 相關測試於非 Windows 略過) | 全部於 Windows 跑過;R14、R15、R17 之 posix 檔名於離線 Linux 容器以一次性探針實測(2026-12-30) | Linux 之全套與真 7-Zip、macOS 未跑 |
+| 目標 | 已存在(檔案)、不存在、位於來源內(含上層尚不存在者,SV01、MA06);檔名無副檔名、尾端為點或空白、保留裝置名(LD01–LD03、LD11);分享之根(LD08、LD09);既有資料夾(空、非空)、連結(指向資料夾、懸空)、含 NUL(R12);狀態讀不到(R15);祖先為連結或 8.3 短名之別名(R10) | ER01/ER02、既有 ZF09/ZD08/TG08;TK01–TK13(R12);TK14–TK19(R15);PA01–PA11(R10) | 指向檔案之連結(本機無建立符號連結之權限,測試略過;與其他連結同走 `getKind` 之 `other` 分支)、目標為特殊項目(具名管道等);來源內之特殊項目見 R13 |
 
 ## R9 遞迴列舉資料夾須窮舉者不給第 2 參數(wsemi 1.9.80 起),限層才給 `{ levelLimit: n }`,不得給數字
 
@@ -79,7 +83,7 @@
 
   | 站點 | 傳值 | 語意 | 判準 |
   |---|---|---|---|
-  | `src/chkSrcLinks.mjs` `treeSrc` 之 `fsTreeFolder(fpSrc, opt)`(2026-12-25 起,`zipFolder` 之列舉皆經此) | `{}` 或 `{ useLinkKind: true }` | 窮舉 | 已套 |
+  | `src/chkSrcLinks.mjs` `treeSrc` 之 `fsTreeFolder(fpSrc, opt)`(2026-12-25 起,`zipFolder` 之列舉皆經此;2026-12-30 起只由 `readSrc` 呼叫,每次壓縮一次) | `{ useLinkKind: true }` | 窮舉 | 已套 |
   | `test/tools/mZipV1047.mjs:254` 同 | 省略 | 窮舉 | 已套(凍結檔之唯一例外,見 R3) |
   | 其餘 4 個函數、`toolg/`、`g_*.mjs`、README、`.vue` | — | — | 0 站點 |
 
@@ -100,12 +104,12 @@
 - 規則:`mZip.zipFile`、`zipFolder`、`unzip`、`readEntry` 與 `m7z.zipFile`、`zipFolder`、`unzip` 之 opt 一律於入口(來源檢查之後、任何建立、刪除、改名與寫出之前)經 `readOpt(tag, opt, spec)`(wsemi `getOptReader`):
   - `opt.pw`:`rd.strict` 且 `isstr`,`undefined`、`null` 取 `''`(不加密),給了而非字串(數字、布林、物件、包裝物件、BigInt、Symbol)reject `invalid opt.pw: must be a string`;`m7z` 之 `-p` 參數與 `mZip` 之 `password` 只由此值組成,不得出現 `-pnull`、`-pfalse`.
   - `opt.level`(壓縮入口):`rd.strictInt('level', 預設, { min: 0, max: 9 })`,預設 mZip 9、m7z 1,數字字串視為有效整數(轉為數值使用),無效 reject `invalid opt.level: must be an integer from 0 to 9`.
-  - `opt.type`(`readEntry`):`rd.strict`,只收 `'text'`、`'u8'`,`undefined`、`null` 取 `'text'`,無效 reject `invalid opt.type: must be 'text' or 'u8'`.
+  - `opt.type`(`readEntry`):`rd.strictEnum('type', 預設, ['text', 'u8'], …)`(2026-12-30 起,原為 `rd.strict` 加自寫判定,45 種輸入逐值相同),只收 `'text'`、`'u8'`,`undefined`、`null` 取 `'text'`,無效 reject `invalid opt.type: must be 'text' or 'u8'`.
   - opt 本身:`undefined`、`null` 為未給;非一般物件(陣列、字串、數字、布林、函數、類別實例)reject `invalid opt: must be a readable object`.
   - **通道(V16,2026-12-06 起)**:`readOpt` 不拋錯,回傳 `{ error, pw, level, type }`,`error` 為固定訊息字串(無誤時 `''`),由各入口 `Promise.reject(o.error)`;參數檢測類(opt、路徑、來源、`filename`)一律 reject 固定字串且不含輸入值,檔案操作失敗(讀寫、7z、zip.js)之 reject 值維持修前原狀,本輪不統一(檔案系統與 zip.js 之失敗為 `Error`,7z 之失敗為 7z 輸出文字,`m7z.unzip` 以 `err.toString()` 恆為字串,皆為既有行為;`readOpt` 之 `catch` 只接 wsemi `rd.strict`/`rd.strictInt` 之固定訊息 `invalid opt…`,其餘以 `'invalid opt'` 取代,不外洩原訊息;該分支於 wsemi 1.9.104 實際不可達:`getOptReader.mjs` 之三處拋錯皆以 `invalid opt` 起首).
-  - `readEntry` 之 `filename` 為必須參數,以 `isestr` 判定(非空原始字串,包裝物件亦拒),訊息維持 `invalid filename`;`listEntries`、`readEntry` 之記憶體來源以 `isu8arr` 判定(跨 realm 之 `Uint8Array` 與 `Buffer` 收,偽造 `Symbol.toStringTag` 之物件與陣列不收).
+  - `readEntry` 之 `filename` 為必須參數,以 `isestr` 判定(非空原始字串,包裝物件亦拒),訊息維持 `invalid filename`;找不到項目、項目為資料夾者 reject 固定字串 `entry not found`、`entry is directory`,不帶輸入值(P04a、P04b;變異 M198、M199);`listEntries`、`readEntry` 之記憶體來源以 `isu8arr` 判定(跨 realm 之 `Uint8Array` 與 `Buffer` 收,偽造 `Symbol.toStringTag` 之物件與陣列不收).
   - 來源之存在與種類以 `fsExists`(lstat)＋`fsIsFile`／`fsIsFolder` 判定(只認一般檔案與實體資料夾本身;懸空連結為「存在而非檔案／資料夾」).
-- 盤點指令:`git grep -nE "readOpt|getOptReader|get\(opt|opt\.(pw|level|type)|existsSync|lstatSync|instanceof Uint8Array" -- src`(重盤時 `get(opt` 與 `instanceof Uint8Array` 應為 0 處;`existsSync` 只剩 `m7z.setProg`〔Z9,併 wsemi 第 917 項,wsemi 之 `fsIsFile` 尚無 followLink〕).
+- 盤點指令:`git grep -nE "readOpt|getOptReader|get\(opt|opt\.(pw|level|type)|existsSync|lstatSync|instanceof Uint8Array" -- src`(`m7z.setProg` 之相對路徑於設定當下解析,R17;重盤時 `get(opt` 與 `instanceof Uint8Array` 應為 0 處;`existsSync` 只剩 `m7z.setProg`〔Z9,併 wsemi 第 917 項,wsemi 之 `fsIsFile` 尚無 followLink〕).
 - 站點全集(2026-12-06):
 
   | 站點 | 讀取 | 判準 |
@@ -142,6 +146,15 @@
 
 | 日期 | 項 | 內容 | 行為改變 |
 |---|---|---|---|
+| 2026-12-30 | 壓縮之列舉範圍 | R4b、R5、R13:使用中之暫存改由名稱、行程與變動時間辨認;來源於建立上層資料夾與暫存之前列舉一次(`readSrc`),本次建立之上層不收入,失敗時移除其中仍為空者 | 有(README〈Breaking changes〉) |
+| 2026-12-30 | 還原不了之名稱 | R14:寫出前以 `src/chkNames.mjs` 檢查全部項目於讀取端之位置 | 有(同上):以 `\` 結尾等名稱 reject 固定訊息,檔案與資料夾同位置者 reject `File already exists` |
+| 2026-12-30 | 落點與名稱 | R12、R10:落點於產出前決定並檢查,尾端空白與點同樣去除,結果增加 `fpTar`;認得 `\\?\UNC\伺服器\分享` 之根 | 有(同上) |
+| 2026-12-30 | 原生錯誤不外拋 | R5、R15:寫出側之檔案系統錯誤改為 `failed to replace fpTar`,讀來源檔案失敗改為 `can not read the state of fpSrc`,皆帶 `code` | 有(同上) |
+| 2026-12-30 | 交給 7z 之參數 | 新增 R17:`src/get7zArgs.mjs`;名稱含 `*`、`?` 者照字面處理,執行檔存絕對路徑,假值之拒絕不當成成功;R16:名稱含控制字元之項目拒收 | 有(同上) |
+| 2026-12-30 | web worker | R1:不改 zip.js 之全域設定 | 有(同上) |
+| 2026-12-30 | 解壓之項目名 | R16:`mZip.unzip` 於寫出前以 wsemi `isFileName` 檢查全部項目名,於執行之平台不可用者整批拒絕 | 有(README〈Breaking changes〉) |
+| 2026-12-30 | 相對路徑之來源 | R10:於呼叫當下轉為絕對路徑(`src/getAbsSrc.mjs`) | 有(同上):呼叫後改變工作目錄者,處理的仍是呼叫當下所指之檔案 |
+| 2026-12-30 | 訊息 | R5:寫入已開啟之檔案時之失敗(磁碟滿等)亦改為固定訊息帶 `code`;R11:`readEntry` 之兩訊息不帶輸入值;`opt.type` 改用 `rd.strictEnum` | 有(同上;`opt.type` 除外) |
 | 2026-12-27 | `m7z.unzip` 之失敗 | R5:檔案操作之失敗原樣交回 `Error`,不轉為字串 | 有(README〈Breaking changes〉):原為字串,現為 `Error`(帶 `code`、`leftovers`);固定訊息與 7z 之失敗仍為字串 |
 | 2026-12-26 | wsemi 1.9.128 之目標名稱 | R12 已知限制⑧:Windows 上其他程式開不了之目標名稱由 wsemi 之改名函數拒收,程式不改;新增 TK26(早於 1.9.128 者略過) | 有(README〈Breaking changes〉):原照常寫出,改為 reject `failed to replace fpTar` |
 | 2026-12-26 | 同一檔之別名 | R10:位置判定另加檔案識別(`fsIsSameFile`)之比對,來源以原字串取識別;新增 PA23–PA29、M98–M105 | 有(README〈Breaking changes〉):原認不出之別名、目標為來源之硬連結者 reject `unsafe fpTar` |

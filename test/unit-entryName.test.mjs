@@ -4,7 +4,8 @@ import assert from 'assert'
 import { execFileSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import wz from '../src/WZip.mjs'
-import { makeZip, replaceName, getRejection, treeOf } from './tools/helpers.mjs'
+import { getEntryNameError } from '../src/chkNames.mjs'
+import { has7z, makeZip, makeItemsZip, replaceName, getRejection, treeOf, assertSameTree } from './tools/helpers.mjs'
 
 
 //規格來源: 主控派工zp1324缺陷Zd5(項目名含'\'時unzip與readZip、listEntries行為不一致)、Zd6(posix之檔名含'\'被拆成子資料夾)
@@ -102,6 +103,114 @@ describe('entryName', function() {
         fs.writeFileSync(`${fd}/bs.zip`, await mkBsZip(['ok.txt', '..\\evil.txt']))
         assert.ok(await getRejection(wz.mZip.unzip(`${fd}/bs.zip`, `${fd}/out`)))
         assert.strict.deepEqual(treeOf(fd), ['bs.zip'])
+    })
+
+    let isWin = process.platform === 'win32'
+    let MSG_NAME = 'invalid fpSrc: must not contain an entry whose name can not be used on this system'
+
+    //規格: 任務ZN2「寫出任何項目之前逐段檢查全部項目名, 有一個不可用即整個壓縮檔以固定訊息拒絕, 目標不變、無殘留, 訊息不帶項目名」; Windows之冒號為替代資料流之寫法, 寫出後內容不在該檔內; 含NUL者(任務ZNd3)各平台皆拒
+    it('E06 任一項目之名稱於本平台不可作檔名時整批reject固定訊息, 不寫出任何項目, 既有目標不變', async function() {
+        let fd = `${fdTmp}/e06`
+        fs.mkdirSync(`${fd}/out`, { recursive: true })
+        fs.writeFileSync(`${fd}/out/old.txt`, 'old')
+        let cases = [['ok.txt', 'q\u0000w'], ['q\u0000w'], ['d/q\u0000w'], ['q\u0000w/x.txt'], ['q\u0000w/']]
+        if (isWin) {
+            cases.push(['log-10:00.txt', 'log-10:30.txt'], ['ok.txt', 'log-10:00.txt'], ['log-10:00.txt', 'ok.txt'], ['qq::$DATA'], ['qq:s:$DATA'])
+            cases.push(['dd:x/f.txt'], ['ok/dd:x/f.txt'], ['ok.txt', 'dd:x/'], ['ok.txt', 'ok/dd?/'])
+            cases.push(...['<', '>', '"', '|', '?', '*', '\u0001', '\n', '\u001f'].map((c) => ['ok.txt', `q${c}w`]))
+        }
+        let write0 = fs.writeFileSync
+        for (let names of cases) {
+            let u8 = await makeItemsZip(names.map((v) => v.replaceAll('\u0000', '@')), names.filter((v) => v.includes('\u0000')).map((v) => [v.replaceAll('\u0000', '@'), v]))
+            fs.writeFileSync(`${fd}/in.zip`, u8)
+            let writes = 0
+            fs.writeFileSync = (...a) => {
+                writes++
+                return write0(...a)
+            }
+            let err
+            try {
+                err = await getRejection(wz.mZip.unzip(`${fd}/in.zip`, `${fd}/out`))
+            }
+            finally {
+                fs.writeFileSync = write0
+            }
+            assert.strict.deepEqual([err, writes], [MSG_NAME, 0], JSON.stringify(names))
+            assert.strict.deepEqual(treeOf(fd), ['in.zip', 'out/', 'out/old.txt'], JSON.stringify(names))
+        }
+    })
+
+    //規格: README〈Breaking changes〉與unzip之JSDoc「此類壓縮檔於Windows可改用m7z.unzip解壓, 該等字元換成'_'」
+    it('E10 mZip.unzip因名稱拒收之壓縮檔, 於Windows可由m7z.unzip解出全部內容', async function() {
+        if (!isWin || !has7z()) {
+            this.skip()
+        }
+        let fd = `${fdTmp}/e10`
+        fs.mkdirSync(fd, { recursive: true })
+        fs.writeFileSync(`${fd}/in.zip`, await makeItemsZip(['ok.txt', 'log-10:00.txt', 'log-10:30.txt', 'dd:x/q<>"|?*w'])) //'d:x'為磁碟代號起首, 另由zip.js拒收
+        assert.strict.equal(await getRejection(wz.mZip.unzip(`${fd}/in.zip`, `${fd}/out`)), MSG_NAME)
+        await wz.m7z.unzip(`${fd}/in.zip`, `${fd}/out`)
+        let r = treeOf(`${fd}/out`).filter((v) => !v.endsWith('/')).map((v) => [v, fs.readFileSync(`${fd}/out/${v}`, 'utf8')])
+        assert.strict.deepEqual(r, [['dd_x/q______w', 'c3'], ['log-10_00.txt', 'c1'], ['log-10_30.txt', 'c2'], ['ok.txt', 'c0']])
+    })
+
+    //規格: 任務ZN2「保留裝置名、結尾為點或空白者現能正確寫出, 不得因此拒收; 空段與.段照現況略過後才檢查」
+    it('E07 可正確寫出之名稱照常解壓, 含保留裝置名、結尾為點或空白、空段與.段', async function() {
+        let fd = `${fdTmp}/e07`
+        fs.mkdirSync(fd, { recursive: true })
+        let names = ['a.txt', '..a', '...', 'nul', 'con.txt', 'com1', 'dot.', 'sp ', ' lead', 'a%b', 'a;b\'c&d', '簡体😀.txt', 'x'.repeat(200), 'dir./nul/f ', './cur.txt', 'e1//f.txt', 'e2/./f.txt']
+        fs.writeFileSync(`${fd}/in.zip`, await makeItemsZip([...names, 'only.dir./', './']))
+        await wz.mZip.unzip(`${fd}/in.zip`, `${fd}/out`)
+        for (let [i, name] of names.entries()) {
+            assert.strict.equal(fs.readFileSync(path.join(fd, 'out', name), 'utf8'), `c${i}`, name)
+        }
+        assert.strict.equal(treeOf(`${fd}/out`).filter((v) => !v.endsWith('/')).length, names.length)
+        assert.ok(fs.statSync(path.join(fd, 'out', 'only.dir.')).isDirectory())
+    })
+
+    //規格: 任務ZN2「依執行平台判定: 冒號、?、*等於Linux為合法檔名, 照舊可解出; 只有Windows拒收」
+    it('E08 項目名可否使用依執行平台判定', function() {
+        let pf = Object.getOwnPropertyDescriptor(process, 'platform')
+        let judge = (platform, names) => {
+            Object.defineProperty(process, 'platform', { ...pf, value: platform })
+            try {
+                return getEntryNameError(names)
+            }
+            finally {
+                Object.defineProperty(process, 'platform', pf)
+            }
+        }
+        for (let platform of ['win32', 'linux', 'darwin']) {
+            for (let names of [[], [''], ['./'], ['a.txt', 'd/', 'd//./b.txt'], ['nul', 'con.txt', 'dot.', 'sp ']]) {
+                assert.strict.equal(judge(platform, names), '', `${platform} ${JSON.stringify(names)}`)
+            }
+            for (let names of [['a', 'b\u0000'], ['b\u0000/a'], ['a/..']]) {
+                assert.strict.equal(judge(platform, names), MSG_NAME, `${platform} ${JSON.stringify(names)}`)
+            }
+            for (let c of [':', '?', '*', '<', '>', '"', '|', '\n']) {
+                for (let names of [[`a${c}b`, 'ok'], ['ok', `d${c}/ok`], [`ok/d${c}/`]]) {
+                    assert.strict.equal(judge(platform, names), platform === 'win32' ? MSG_NAME : '', `${platform} ${JSON.stringify(names)}`)
+                }
+            }
+        }
+    })
+
+    //規格: 任務ZN2「本套件自己壓出含冒號項目名之檔(Linux之來源)於Linux應可由mZip解回」
+    it('E09 來源含冒號等字元之檔名時壓縮後可解回(posix)', async function() {
+        if (isWin) {
+            this.skip() //Windows不能建立此類檔名; 判定見E08
+        }
+        let fd = `${fdTmp}/e09`
+        fs.mkdirSync(`${fd}/src/d:x*`, { recursive: true })
+        for (let name of ['log-10:00.txt', 'log-10:30.txt', 'q?<>|".txt', 'd:x*/f:1']) {
+            fs.writeFileSync(`${fd}/src/${name}`, name)
+        }
+        await wz.mZip.zipFolder(`${fd}/src`, `${fd}/a.zip`)
+        await wz.mZip.unzip(`${fd}/a.zip`, `${fd}/out`)
+        assertSameTree(`${fd}/src`, `${fd}/out/src`)
+        await wz.mZip.zipFile(`${fd}/src/log-10:00.txt`, `${fd}/b.zip`)
+        await wz.mZip.unzip(`${fd}/b.zip`, `${fd}/one`)
+        assert.strict.equal(fs.readFileSync(`${fd}/one/log-10:00.txt`, 'utf8'), 'log-10:00.txt')
     })
 
 })
