@@ -759,13 +759,16 @@ describe('pathAlias', function() {
             }
             for (let [name, fun] of Object.entries(zipFolderFuns)) {
                 await expectUnsafe(c, `${name} 目標為來源之上層`, () => fun(`${up}/data/bin`, `${c.real}/data`))
-                await expectUnsafe(c, `${name} 目標在來源內`, () => fun(`${up}/data`, `${c.real}/data/o.zip`)) //以字面路徑排除不了目標與暫存
             }
             for (let [name, fun] of Object.entries(unzipFuns)) {
                 await expectUnsafe(c, `${name} 目標為來源之上層`, () => fun(`${up}/src/a.zip`, `${c.real}/src`))
             }
             await wz.mZip.zipFile(`${up}/seed.txt`, `${c.real}/new.zip`) //對照: 目標與來源無關者照常
             assert.strict.deepEqual((await zipEntries(`${c.real}/new.zip`)).map((e) => e.filename), ['seed.txt'])
+            for (let i = 0; i < 2; i++) { //目標在來源內為合法用法: 來源已換成實際路徑, 既有之目標與暫存皆排除得了
+                await wz.mZip.zipFolder(`${up}/data`, `${c.real}/data/o.zip`)
+                assert.strict.equal((await zipEntries(`${c.real}/data/o.zip`)).some((e) => e.filename.includes('o.zip')), false)
+            }
         })
 
         //規格: 同PA23; 以statSync替身使該寫法之字串取得另一檔之狀態, 各平台皆驗得到「以原字串取識別」

@@ -140,6 +140,22 @@ describe('inputCheck', function() {
             }
         })
 
+        //規格: README〈Breaking changes〉「含NUL字元之密碼, m7z於建立任何項目之前拒絕」; mZip之密碼不經執行檔, 照常使用
+        it('IC14 m7z之pw含NUL字元時reject固定訊息且無副作用, mZip照常加密', async function() {
+            this.timeout(60000)
+            for (let v of ['\0', 'a\0b', 'abc\0']) {
+                for (let [name, e] of Object.entries(entries).filter(([, e]) => e.is7z)) {
+                    let fd = `${fdTmp}/ic14/${name}`
+                    let err = await getRejection(e.fun(`${fd}/newup/${e.tar}`, { pw: v }))
+                    assert.strict.equal(err, 'invalid opt.pw: must not contain a NUL character', name)
+                    assert.ok(!fs.existsSync(fd), name)
+                }
+            }
+            await wz.mZip.zipFile(fpTxt, `${fdTmp}/ic14/o.zip`, { pw: 'a\0b' })
+            assert.ok((await wz.mZip.readEntry(`${fdTmp}/ic14/o.zip`, 'a.txt', { pw: 'a\0b' })).startsWith('w-zip'))
+            assert.ok(await getRejection(wz.mZip.readEntry(`${fdTmp}/ic14/o.zip`, 'a.txt', { pw: 'a' })))
+        })
+
         //規格: readEntry之pw亦同(非字串reject, null取預設)
         it('IC05 readEntry之pw: 非字串reject, null為未給', async function() {
             for (let v of [0, false, true, 123, Number.NaN, 1n, Symbol('x'), () => 'x', {}, [], Object('abc')]) {

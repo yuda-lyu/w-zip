@@ -4,7 +4,7 @@ import crypto from 'crypto'
 import assert from 'assert/strict'
 import wz from '../src/WZip.mjs'
 import getAbsSrc from '../src/getAbsSrc.mjs'
-import { has7z, makeZip, treeOf } from './tools/helpers.mjs'
+import { has7z, makeZip, treeOf, getRejection } from './tools/helpers.mjs'
 
 
 //以相對路徑給定之來源, 於呼叫當下即決定所指之檔案(規則帳本R10)
@@ -127,21 +127,73 @@ describe('srcCwd', function() {
     })
 
     //規格: 同上; posix之'連結/..'由作業系統解析為連結所指處之上層(R10), 不得先以字面消去而成為另一位置; Windows之'..'本即依字面消去
-    it('CW02 來源轉為絕對路徑: 非Windows不消去.., 已為絕對路徑者不變', function() {
+    it('CW02 來源轉為絕對路徑: 非Windows含..者取實際路徑, 取不到者以固定訊息拋錯, 其餘不變', function() {
         let pf = Object.getOwnPropertyDescriptor(process, 'platform')
+        let native = fs.realpathSync.native
         let cwd = process.cwd()
         let r = {}
+        let asked = []
         try {
+            fs.realpathSync.native = (p) => {
+                asked.push(p)
+                if (p.endsWith('gone.txt')) {
+                    throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${p}'`), { code: 'ENOENT', path: p })
+                }
+                return '/real/b.txt'
+            }
             for (let platform of ['linux', 'win32']) {
                 Object.defineProperty(process, 'platform', { ...pf, value: platform })
-                r[platform] = [getAbsSrc('a/../b.txt'), getAbsSrc(`${cwd}/a/../b.txt`)]
+                r[platform] = ['a/../b.txt', `${cwd}/a/../b.txt`, 'a/b.txt', `${cwd}/a..b/..c`].map((p) => getAbsSrc(p))
             }
+            Object.defineProperty(process, 'platform', { ...pf, value: 'linux' })
+            assert.throws(() => getAbsSrc('a/../gone.txt'), { message: 'can not read the state of fpSrc', code: 'ENOENT' })
         }
         finally {
             Object.defineProperty(process, 'platform', pf)
+            fs.realpathSync.native = native
         }
-        assert.deepEqual(r.linux, [`${cwd}/a/../b.txt`, `${cwd}/a/../b.txt`])
-        assert.deepEqual(r.win32, [path.join(cwd, 'b.txt'), path.join(cwd, 'b.txt')])
+        assert.deepEqual(r.linux, ['/real/b.txt', '/real/b.txt', `${cwd}/a/b.txt`, `${cwd}/a..b/..c`])
+        assert.deepEqual(r.win32, [path.join(cwd, 'b.txt'), path.join(cwd, 'b.txt'), path.join(cwd, 'a/b.txt'), path.join(cwd, 'a..b/..c')])
+        assert.deepEqual(asked, [`${cwd}/a/../b.txt`, `${cwd}/a/../b.txt`, `${cwd}/a/../gone.txt`])
+    })
+
+    //規格: 同上; README〈Breaking changes〉「來源寫成連結後接..者, 壓縮作業系統所指之項目」; 以記錄引數之替身代替7z, 只在posix成立
+    it('CW05 來源為[連結/..]者, 壓縮連結所指處之上層, 不是字面消去後之位置(posix)', async function() {
+        if (process.platform === 'win32') {
+            this.skip()
+        }
+        let fd = path.join(fdTmp, 'up')
+        for (let [name, text] of [['work/x/f.txt', 'decoy'], ['real/x/f.txt', 'true'], ['real/in/g.txt', 'g']]) {
+            fs.mkdirSync(path.dirname(path.join(fd, name)), { recursive: true })
+            fs.writeFileSync(path.join(fd, name), text)
+        }
+        let link = path.join(fd, 'work/link')
+        fs.symlinkSync(path.join(fd, 'real/in'), link)
+        let out = (name) => path.join(fd, 'out', name)
+
+        await wz.mZip.zipFolder(`${link}/../x`, out('1.zip'))
+        await wz.mZip.zipFolder(`${link}/..`, out('2.zip'))
+        await wz.mZip.zipFile(`${link}/../x/f.txt`, out('3.zip'))
+        assert.deepEqual([
+            await wz.mZip.readEntry(out('1.zip'), 'x/f.txt'),
+            await wz.mZip.readEntry(out('2.zip'), 'real/x/f.txt'),
+            await wz.mZip.readEntry(out('3.zip'), 'f.txt'),
+        ], ['true', 'true', 'true'])
+
+        let fpArgs = path.join(fd, 'args.txt')
+        let fpExe = path.join(fd, '7z')
+        fs.writeFileSync(fpExe, `#!/bin/sh\nfor a in "$@"; do echo "$a" >> '${fpArgs}'; case "$a" in *.7z) echo z > "$a";; esac; done\necho 'Everything is Ok'\n`, { mode: 0o755 })
+        assert.equal(wz.m7z.setProg(fpExe).error, undefined)
+        try {
+            await wz.m7z.zipFolder(`${link}/../x`, out('4.7z'))
+            await wz.m7z.zipFile(`${link}/../x/f.txt`, out('5.7z'))
+        }
+        finally {
+            wz.m7z.setProg()
+        }
+        let args = fs.readFileSync(fpArgs, 'utf8').split('\n').filter((v) => v.startsWith(fd) && !v.endsWith('.7z'))
+        assert.deepEqual(args, [path.join(fd, 'real/x'), path.join(fd, 'real/x/f.txt')])
+        assert.equal(await getRejection(wz.m7z.zipFolder(`${link}/../none`, out('6.7z'))), 'invalid path of source file')
     })
 
 })

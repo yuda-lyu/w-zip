@@ -94,3 +94,18 @@
 - 變異:`node test/tools/mutateReplaceTarget.mjs M62,M63,M64,M65,M66,M67`(M62 讀不到當成不存在、M63 當成種類不合→TK14–TK18,M64 備份判定讀不到即略過備份、M65 仍移開目標、M66 訊息用錯→TK18,M67 狀態訊息改字→TK14–TK17、TK22);`M68,M69,M70`(還原只用包裝函數、只在目標讀不到時才以原生改名→TK20,不看目標處有無他項→TK21);`M71,M72,M73,M74`(實體路徑讀不到即往上層退→PA12–PA15、PA18–PA20,`EISDIR` 視為讀不到→PA15–PA18、PA20–PA22,`ENOTDIR` 視為讀不到→PA15、PA17、PA20,`ENAMETOOLONG` 往上層退→PA15);`M75,M76,M77,M78,M79,M80`(遇過換算不出之層仍拋→PA18、PA20、PA22,任一層往上退後皆不視為讀不到→PA15、PA17、PA18、PA20,不以 `lstat` 確認→PA17、PA20,既存而換算不出者視為讀不到→PA15、PA17、PA18,列舉來源時來源側讀不到即用字面路徑→PA14,目標換算時讀不到即用原寫法→PA19);`M81,M82,M83,M84,M85,M86`(列舉失敗照拋原錯誤、說成含連結、不帶錯誤碼、當成空資料夾、來源檢查不經 `treeSrc`→S17;M86 已於 2026-12-30 移除);`M87,M88,M89,M90,M96`(換算不出之層以上之任何錯誤皆視為到頂→PA20–PA22,只看前一層是否換算不出→PA18、PA20,仍以 `lstat` 確認→PA18、PA20,遇換算不出之層即停→PA15、PA20–PA22,換算不出之層以上讀不到者視為到頂→PA20、PA22);`M91,M92,M93,M94,M95`(複核讀不到者說成含連結→S15、S18,放行→S15、S18,訊息用錯→S15、S18,不複核→S15、S18,確定不是實體資料夾者說成讀不到→S18).
 - 變異(續):`M106,M107,M108`(單段過長:不檢查、只檢查末段→TK25,上限少 1→L01–L05);`M112,M114,M115,M116,M117`(還原檔案目標:備份不列入、改以改名還原→TK21、TK23、TK24,還原後不刪備份名→TK20,裝置形式之備份名以包裝函數刪除→B12);`M123,M124,M125`(來源之其他種類→S20、S21).
 - 已知限制:①目標移開為備份之後還原不成(檔案:檔案系統不支援硬連結,或目標處已有他項;資料夾:連原生改名亦失敗,如備份被占用)者,原內容留於目標同層(名稱含 `.wzip-old-`)並列入 `leftovers`(R5、B08、TK21、TK24);②取實體路徑時回 `EISDIR` 與不存在以外錯誤碼之檔案系統(例如未登錄於系統掛載管理之虛擬磁碟,推測,未實測),其上之目標或來源一律拒收;`EISDIR` 只依錯誤碼判而不看路徑寫法,遇過此碼後其上層讀不到者不拒收而照舊往上層退(裝置命名空間之根之上層與真的讀不到,由錯誤碼分不出),既存而取不到之層以字面名稱接回,該層本身為連結或 8.3 短名者,與無磁碟機代號之磁碟區內之項目,路徑比對看不出別名,由檔案識別補判(R10);③相依之 wsemi 早於 1.9.128 時,來源子資料夾之狀態恰有一次讀不到即可能漏收內容或漏檢連結(見站點全集),SS01、SS02 隨之略過,PA15 之期望值依已安裝之版本取用;④(2026-12-30 消除)`m7z` 之壓縮目標檔名補 `.7z` 後逾 255 個字元者:長度檢查改以落點為準,於入口即拒(LD11).
+
+## R18 執行前只看寫法之檢查(單一擁有者 `src/replaceTarget.mjs` `getTargetFormError`、`src/checkTargetForm.mjs`)
+
+- 規格來源:主控派工(2026-12-31):使用端於執行一批步驟之前自行判定目標是否會被拒絕,與本套件之判定逐條重複且會走樣;判定改由本套件提供,供執行前使用.
+- 規則:`mZip.checkTarget(func, fpSrc, fpTar)`、`m7z.checkTarget(func, fpSrc, fpTar)` 只看寫法,不讀寫檔案系統(CT03),不拋錯,訊息不含輸入值.
+  - 先查 `func`(只收 `'zipFile'`、`'zipFolder'`、`'unzip'`),再查 `fpSrc`(非空字串或 `null`),最後查 `fpTar`(CT05).前兩者有誤為呼叫端之程式錯誤,各為固定訊息,不與目標之訊息混用.
+  - 目標有誤時,訊息與六個函數執行時所拒絕者相同(CT01):`invalid fpTar`(非字串、空字串、含 NUL)、`unsafe fpTar`(磁碟或分享之根、工作目錄或其上層、來源本身或其上層)、`failed to replace fpTar`(Windows 上其他程式開不了之名稱).
+  - 位置與名稱之判定只有一份:`isUnsafePlace`、`isBadName` 由 `getTargetError`、`replaceTarget` 與 `getTargetFormError` 共用.執行時另以實體路徑再判一次(R10),只看寫法者不含此層.
+  - `m7z` 壓縮以 `getLanding` 所得之實際產出位置一併檢查;`mZip` 與解壓不補名(CT02).
+  - `fpSrc` 為 `null` 時只略去與來源之比對,其餘照查(CT04).
+- 規則:工作目錄取不到者(Linux、macOS 之工作目錄可於使用中被刪除,`process.cwd()` 拋錯)視為沒有工作目錄可保護:`getCwd` 回空字串,絕對路徑照常執行,相對之目標以 `invalid fpTar` 拒絕(CT07;執行時與執行前之檢查相同).
+- 回傳空字串只代表寫法上查不出錯誤:既有項目之種類(R12)、經連結才成立之位置(R10)、讀不到狀態(R15)與過長之名稱於執行時才判定(CT06).
+- 盤點指令:`git grep -nE "isUnsafePlace\(|isBadName\(|getTargetFormError\(" -- src`(`isUnsafePlace` 與 `isBadName` 之定義各 1 處,呼叫只於 `replaceTarget.mjs`;`getTargetFormError` 只由 `checkTargetForm.mjs` 呼叫).
+- 站點:`mZip.mjs`、`m7z.mjs` 之 `checkTarget`(後者另給 `getLanding`),已套.
+- 對應測試:`test/unit-checkTarget.test.mjs` CT01–CT07;變異 `node test/tools/mutateReplaceTarget.mjs M203,M204,M205,M206`.

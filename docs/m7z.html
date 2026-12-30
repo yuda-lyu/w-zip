@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="m7z.html">m7z</a><ul class='methods'><li data-type='method'><a href="m7z.html#.setProg">setProg</a></li><li data-type='method'><a href="m7z.html#.unzip">unzip</a></li><li data-type='method'><a href="m7z.html#.zipFile">zipFile</a></li><li data-type='method'><a href="m7z.html#.zipFolder">zipFolder</a></li></ul></li><li><a href="mZip.html">mZip</a><ul class='methods'><li data-type='method'><a href="mZip.html#.listEntries">listEntries</a></li><li data-type='method'><a href="mZip.html#.readEntry">readEntry</a></li><li data-type='method'><a href="mZip.html#.unzip">unzip</a></li><li data-type='method'><a href="mZip.html#.zipFile">zipFile</a></li><li data-type='method'><a href="mZip.html#.zipFolder">zipFolder</a></li></ul></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="m7z.html">m7z</a><ul class='methods'><li data-type='method'><a href="m7z.html#.checkTarget">checkTarget</a></li><li data-type='method'><a href="m7z.html#.setProg">setProg</a></li><li data-type='method'><a href="m7z.html#.unzip">unzip</a></li><li data-type='method'><a href="m7z.html#.zipFile">zipFile</a></li><li data-type='method'><a href="m7z.html#.zipFolder">zipFolder</a></li></ul></li><li><a href="mZip.html">mZip</a><ul class='methods'><li data-type='method'><a href="mZip.html#.checkTarget">checkTarget</a></li><li data-type='method'><a href="mZip.html#.listEntries">listEntries</a></li><li data-type='method'><a href="mZip.html#.readEntry">readEntry</a></li><li data-type='method'><a href="mZip.html#.unzip">unzip</a></li><li data-type='method'><a href="mZip.html#.zipFile">zipFile</a></li><li data-type='method'><a href="mZip.html#.zipFolder">zipFolder</a></li></ul></li></ul>
     
 </nav>
 
@@ -80,7 +80,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line100">line 100</a>
+        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line101">line 101</a>
     </li></ul></dd>
     
 
@@ -150,7 +150,7 @@
 
         
 <div class="param-desc">
-    <p>回傳壓縮物件，可使用函數setProg、zipFile、zipFolder、unzip</p>
+    <p>回傳壓縮物件，可使用函數setProg、zipFile、zipFolder、unzip、checkTarget</p>
 </div>
 
 
@@ -198,6 +198,216 @@
 
     
 
+    <h4 class="name" id=".checkTarget"><span class="type-signature type-signature-static">(static) </span>checkTarget<span class="signature">(func, fpSrc, fpTar)</span><span class="type-signature"> &rarr; {String}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>只看寫法檢查目標，不讀寫檔案系統</p>
+<p>供執行一批步驟之前先擋下必定失敗之目標。有誤時回傳之訊息與zipFile、zipFolder、unzip對同一目標reject之訊息相同(後者以Error給出者，為其message)；壓縮時以補名後之實際產出位置一併檢查。回傳空字串只代表寫法上查不出錯誤，既有項目之種類、經連結等別名才成立之位置，仍於執行時判定。</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line404">line 404</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>func</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>輸入將執行之函數名稱字串，可選'zipFile'、'zipFolder'、'unzip'</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fpSrc</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+|
+
+<span class="param-type">null</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>輸入來源檔案或資料夾位置字串，不須已存在，給null時不檢查目標是否為來源本身或其上層</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fpTar</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>輸入目標位置字串</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>回傳錯誤訊息字串，查不出錯誤時回傳空字串。func無效者為'invalid func: must be 'zipFile', 'zipFolder' or 'unzip''，fpSrc無效者為'invalid fpSrc: must be a non-empty string or null'，fpTar非有效路徑字串者為'invalid fpTar'，目標為根目錄、目前工作目錄或其上層、來源本身或來源之上層者為'unsafe fpTar'，實際產出之位置含Windows其他程式開不了之名稱者為'failed to replace fpTar'</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">String</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
     <h4 class="name" id=".setProg"><span class="type-signature type-signature-static">(static) </span>setProg<span class="signature">(path7zexe<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Object}</span></h4>
 
     
@@ -215,7 +425,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line114">line 114</a>
+        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line115">line 115</a>
     </li></ul></dd>
     
 
@@ -394,7 +604,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line354">line 354</a>
+        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line355">line 355</a>
     </li></ul></dd>
     
 
@@ -715,7 +925,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line287">line 287</a>
+        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line288">line 288</a>
     </li></ul></dd>
     
 
@@ -1076,7 +1286,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line321">line 321</a>
+        <a href="m7z.mjs.html">m7z.mjs</a>, <a href="m7z.mjs.html#line322">line 322</a>
     </li></ul></dd>
     
 
@@ -1435,7 +1645,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 10:20:49 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 05:21:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

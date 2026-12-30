@@ -10,7 +10,7 @@
 |---|---|---|
 | `rulebook.md`(本檔) | 總說明、壓縮寫出側之記憶體與產物、輸入空間表、列舉層數、讀取側盤點、opt 讀取、變更紀錄 | R1～R4、R4b、R6、R7、R9、R8、R11、〈變更紀錄〉 |
 | `rulebook_path.md` | 不同項目落在同一位置、來源內連結、反斜線與還原不了之名稱、路徑判定與逃逸檢查、交給 7z 之參數 | R16、R13、R14、R10、R17 |
-| `rulebook_target.md` | replaceTarget 機制、目標種類與落點、狀態讀不到 | R5、R12、R15 |
+| `rulebook_target.md` | replaceTarget 機制、目標種類與落點、狀態讀不到、執行前只看寫法之檢查 | R5、R12、R15、R18 |
 
 ## R1 壓縮寫出側不得整包組於記憶體(記憶體用量不隨總容量增加)
 
@@ -102,7 +102,7 @@
 
 - 規格來源:主控派工(排程第 951 項,wr1206 盤查 Z1、Z10、Z11、Z12 與審計報告高1);跨套件規格〈輸入參數之檢測機制〉K3(決定是否加密、壓縮程度、回傳型態之 opt 鍵為 K3 例外:給了而無效即拒絕,不改用預設)、K9(訊息不回顯輸入值)、V4(opt 須為一般物件)、V16(每入口單一通道、每層一致)、V17(檢測先於任何副作用);主控裁示(2026-12-06,排程第 951 項②續,裁5 乙):參數檢測一律 reject 固定字串,與同族 w-docx2pdf、w-docx-split 之「參數檢測＝字串、檔案操作失敗＝`Error`」一致.
 - 規則:`mZip.zipFile`、`zipFolder`、`unzip`、`readEntry` 與 `m7z.zipFile`、`zipFolder`、`unzip` 之 opt 一律於入口(來源檢查之後、任何建立、刪除、改名與寫出之前)經 `readOpt(tag, opt, spec)`(wsemi `getOptReader`):
-  - `opt.pw`:`rd.strict` 且 `isstr`,`undefined`、`null` 取 `''`(不加密),給了而非字串(數字、布林、物件、包裝物件、BigInt、Symbol)reject `invalid opt.pw: must be a string`;`m7z` 之 `-p` 參數與 `mZip` 之 `password` 只由此值組成,不得出現 `-pnull`、`-pfalse`.
+  - `opt.pw`:`rd.strict` 且 `isstr`,`undefined`、`null` 取 `''`(不加密),給了而非字串(數字、布林、物件、包裝物件、BigInt、Symbol)reject `invalid opt.pw: must be a string`;`m7z` 之 `-p` 參數與 `mZip` 之 `password` 只由此值組成,不得出現 `-pnull`、`-pfalse`.交給執行檔作引數者(`m7z` 三個入口,`spec.asArg`)含 NUL 字元即 reject `invalid opt.pw: must not contain a NUL character`(IC14;變異 M200–M202):由 `execProcess` 拒絕者,訊息只有引數之序號;`mZip` 不經執行檔,照收.
   - `opt.level`(壓縮入口):`rd.strictInt('level', 預設, { min: 0, max: 9 })`,預設 mZip 9、m7z 1,數字字串視為有效整數(轉為數值使用),無效 reject `invalid opt.level: must be an integer from 0 to 9`.
   - `opt.type`(`readEntry`):`rd.strictEnum('type', 預設, ['text', 'u8'], …)`(2026-12-30 起,原為 `rd.strict` 加自寫判定,45 種輸入逐值相同),只收 `'text'`、`'u8'`,`undefined`、`null` 取 `'text'`,無效 reject `invalid opt.type: must be 'text' or 'u8'`.
   - opt 本身:`undefined`、`null` 為未給;非一般物件(陣列、字串、數字、布林、函數、類別實例)reject `invalid opt: must be a readable object`.
@@ -117,8 +117,8 @@
   | `mZip.zipFile`、`zipFolder` | `readOpt(…, { level: 9 })` | 已套 |
   | `mZip.unzip` | `readOpt(…)`(只 pw) | 已套 |
   | `mZip.readEntry` | `readOpt(…, { type: 'text' })`;`filename` 為 `isestr` | 已套 |
-  | `m7z.zipFile`、`zipFolder` | `readOpt(…, { level: 1 })` | 已套 |
-  | `m7z.unzip` | `readOpt(…)`(只 pw) | 已套 |
+  | `m7z.zipFile`、`zipFolder` | `readOpt(…, { level: 1, asArg: true })` | 已套 |
+  | `m7z.unzip` | `readOpt(…, { asArg: true })`(只 pw) | 已套 |
   | `mZip.listEntries` | 無 opt | 不適用 |
   | `src/checkLevel.mjs` | — | 已移除(改 `rd.strictInt`;凍結對照 `test/tools/checkLevelV1047.mjs` 保留,R3) |
 
@@ -146,6 +146,10 @@
 
 | 日期 | 項 | 內容 | 行為改變 |
 |---|---|---|---|
+| 2026-12-31 | 執行前只看寫法之檢查 | 新增 R18:`mZip.checkTarget`、`m7z.checkTarget`(`src/checkTargetForm.mjs`、`getTargetFormError`),與 `replaceTarget` 共用位置與名稱之判定 | 新增函數,既有函數不變 |
+| 2026-12-31 | 工作目錄已不存在 | R18:`getCwd`;位置判定不比對取不到之工作目錄 | 有(README〈Breaking changes〉):絕對路徑原以系統原文錯誤拒絕,改為照常執行 |
+| 2026-12-31 | 來源含「連結/..」(Linux、macOS) | R10:`getAbsSrc` 對含 `..` 者取實際路徑 | 有(同上):改為壓縮作業系統所指之項目 |
+| 2026-12-31 | 密碼含 NUL | R11:`m7z` 三個入口於建立任何項目之前以固定訊息拒絕 | 有(README〈Breaking changes〉):只有訊息不同 |
 | 2026-12-30 | 壓縮之列舉範圍 | R4b、R5、R13:使用中之暫存改由名稱、行程與變動時間辨認;來源於建立上層資料夾與暫存之前列舉一次(`readSrc`),本次建立之上層不收入,失敗時移除其中仍為空者 | 有(README〈Breaking changes〉) |
 | 2026-12-30 | 還原不了之名稱 | R14:寫出前以 `src/chkNames.mjs` 檢查全部項目於讀取端之位置 | 有(同上):以 `\` 結尾等名稱 reject 固定訊息,檔案與資料夾同位置者 reject `File already exists` |
 | 2026-12-30 | 落點與名稱 | R12、R10:落點於產出前決定並檢查,尾端空白與點同樣去除,結果增加 `fpTar`;認得 `\\?\UNC\伺服器\分享` 之根 | 有(同上) |

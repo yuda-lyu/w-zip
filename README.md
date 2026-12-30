@@ -31,10 +31,12 @@ zip與7z檔案壓縮、解壓縮及zip內容讀取之套件
 | WZip.mZip.unzip | fpSrc, fpTar, [opt], [opt.pw] | 解壓縮檔案至資料夾 |
 | WZip.mZip.listEntries | src | 列出壓縮檔內項目，不解壓至資料夾 |
 | WZip.mZip.readEntry | src, filename, [opt], [opt.type], [opt.pw] | 讀取壓縮檔內單一項目，不解壓至資料夾 |
+| WZip.mZip.checkTarget | func, fpSrc, fpTar | 只看寫法檢查目標，不讀寫檔案系統 |
 | WZip.m7z.setProg | [path7zexe] | 設定7z執行檔位置 |
 | WZip.m7z.zipFile | fpSrc, fpTar, [opt], [opt.level], [opt.pw] | 壓縮檔案 |
 | WZip.m7z.zipFolder | fpSrc, fpTar, [opt], [opt.level], [opt.pw] | 壓縮資料夾 |
 | WZip.m7z.unzip | fpSrc, fpTar, [opt], [opt.pw] | 解壓縮檔案至資料夾 |
+| WZip.m7z.checkTarget | func, fpSrc, fpTar | 只看寫法檢查目標，不讀寫檔案系統 |
 
 <!-- wpt:api:end -->
 
@@ -277,6 +279,19 @@ let r = await wz.m7z.zipFolder('./demo/src', './demo/20200104')
 console.log(r.fpTar) // <工作目錄>/demo/20200104.7z
 ```
 
+執行之前先檢查目標(晚於 1.0.125 之版本起):
+
+- `mZip.checkTarget(func, fpSrc, fpTar)`、`m7z.checkTarget(func, fpSrc, fpTar)` 只看寫法,不讀寫檔案系統,供執行一批步驟之前先擋下必定失敗之目標.`func` 為將執行之函數名稱 `'zipFile'`、`'zipFolder'`、`'unzip'`.
+- 有誤時回傳之字串與執行時 reject 之訊息相同(執行時以 `Error` 給出者,為其 `message`);查不出錯誤時回傳空字串.`m7z` 壓縮時以補名後之實際產出位置一併檢查.
+- 來源不須已存在.`fpSrc` 給 `null` 時不檢查目標是否為來源本身或其上層,供執行前還不知道來源者使用.
+- **回傳空字串不代表執行必定成功**:既有項目之種類(例如壓縮目標處已有資料夾)與經連結才成立之位置,於執行時才判定.
+
+```js
+console.log(wz.mZip.checkTarget('zipFolder', './demo/src', './demo/src.zip')) // ''
+console.log(wz.mZip.checkTarget('zipFolder', './demo/src', './demo')) // 'unsafe fpTar', 目標為來源之上層
+console.log(wz.m7z.checkTarget('unzip', null, '.')) // 'unsafe fpTar', 目標為工作目錄
+```
+
 ## Breaking changes
 
 - `m7z.zipFile` and `m7z.zipFolder` pass the resolved absolute source path to 7-Zip, so entry names no longer depend on how the source path is written: they start at the source file or folder name. The archive layout changes when the source is given as:
@@ -309,7 +324,7 @@ console.log(r.fpTar) // <工作目錄>/demo/20200104.7z
 - When a call fails and its temporary folder or the backup of the previous target remains next to the target, the rejected `Error` has a `leftovers` property: an array with the absolute path of each remaining item. The message and `code` are unchanged, and the property is absent when nothing remains. Rejections that are strings (fixed strings and failures of 7-Zip itself) do not carry it; look for names containing `.wzip-tmp-` or `.wzip-old-` next to the target.
 - On Windows, a target path with a name that ends with a dot or a space, or that is a reserved device name without an extension (`NUL`, `CON`, `COM1`, ...), is rejected with `failed to replace fpTar` (without `code`) when the installed wsemi is 1.9.128 or later, and an existing target is left as it is. Previously such an item was written, but most other programs can not open or delete it. Names such as `con.zip` are accepted. For `m7z.zipFile` and `m7z.zipFolder` the name that is written counts (`NUL` becomes `NUL.7z`, and dots and spaces at the end of the file name are removed, see `fpTar` below). Versions after 1.0.124 reject such a target before anything is created; before that, only a parent folder with such a name was rejected that early. What to do: change the name.
 - `m7z.unzip` rejects failures of the file operations as `Error` objects with `code` and `leftovers`, like the other functions (versions after 1.0.122). Version 1.0.122 and earlier rejected the text of the error as a string (`Error: failed to replace fpTar`), so the system error code and the items left next to the target were lost. Fixed strings and failures of 7-Zip itself are still strings. What to do: read `message` and `code` of the rejected value when it is an `Error`; `String(err)` gives the same text as before.
-- `m7z.setProg` returns `{ error: 'path of 7z is not file' }` when the file status cannot be read (previously the underlying error could be thrown).
+- `m7z.setProg` returns `{ error: 'invalid path of 7z' }` when the state of the path cannot be read, as for a path that does not exist (previously the underlying error could be thrown).
 
 The following apply to versions after 1.0.124:
 
@@ -318,7 +333,7 @@ The following apply to versions after 1.0.124:
 - When a call that writes a target fails, the parent folders it created are removed again if they are still empty (previously they remained). Parent folders that existed before, or that hold another item, are kept. What to do: when a parent folder has to remain after a failure, create it before the call.
 - `mZip.zipFolder` lists the source folder once, before writing (previously twice). An item added to the source folder after that is not packed. What to do: finish writing the source folder before the call.
 - `mZip.zipFile` and `mZip.zipFolder` reject a source with a file or folder name that can not be restored from the archive, with `invalid fpSrc: must not contain a name that can not be restored`, before anything is created. This concerns platforms where `\` is a normal character: names that end with `\` (previously the archive listed the file as a folder, and its content was missing after `unzip`), and names that contain a `..` part, start with `/` or a drive letter, or consist only of `.` parts, once `\` is read as `/` (previously `unzip` rejected the whole archive). What to do: rename the item.
-- A source file that can not be opened or read is rejected with an `Error` whose message is `can not read the state of fpSrc`, with the system error in `code` (previously the system error, whose message contained the full path). This applies to `mZip.zipFile`, `mZip.zipFolder`, `mZip.unzip`, `mZip.listEntries` and `mZip.readEntry`. A file whose name is not valid UTF-8 is reported this way too (`code` is `ENOENT`). What to do: compare `code`, not the text of the message.
+- A source file that can not be opened or read is rejected with an `Error` whose message is `can not read the state of fpSrc`, with the system error in `code` (previously the system error, whose message contained the full path). This applies to `mZip.zipFile`, `mZip.zipFolder`, `mZip.unzip`, `mZip.listEntries` and `mZip.readEntry`. A file inside a source folder whose name is not valid UTF-8 is reported this way too (`mZip.zipFolder`, `code` is `ENOENT`); when such a file is itself given as the source, the call is rejected with the fixed string `invalid path of source file`, as for a file that does not exist. What to do: compare `code`, not the text of the message.
 - Failures of the file system while writing (for example no space left, or no permission to create the parent folder) are rejected with an `Error` whose message is `failed to replace fpTar`, with the system error in `code` (previously the system error, whose message contained the full path). What to do: as above.
 - `m7z.unzip` rejects an archive with an entry whose name contains a control character (U+0001 to U+001F, for example a line break), with `invalid fpSrc: must not contain an entry whose name has a control character`, and the existing target is left as it is. What to do: rename the entry in the archive, or, for a zip file, use `mZip.unzip` on a platform that allows such names.
 - `m7z.setProg` resolves a relative path when it is called. Previously the path was resolved again at every call of 7-Zip, so a later `process.chdir` made every call fail. The returned text is unchanged. What to do: when your code relied on the later resolving, call `setProg` again after changing the working directory.
@@ -329,6 +344,12 @@ The following apply to versions after 1.0.124:
 - `mZip.unzip` rejects an archive with an entry whose name can not be used as a file name on the system it runs on, with `invalid fpSrc: must not contain an entry whose name can not be used on this system`, before any entry is written, and the existing target is left as it is. On Windows this concerns a file or folder name with `<`, `>`, `:`, `"`, `|`, `?`, `*` or a control character in any part of the path; on every platform, a name with a NUL character. Reserved device names and names that end with a dot or a space are extracted as before. `mZip.zipFile` and `mZip.zipFolder` still pack such names on platforms that allow them, and `mZip.unzip` restores them there. What to do: on Windows, extract the archive with `m7z.unzip`, which writes `_` in place of these characters (an entry with a control character is rejected there as well), or rename the entry.
 - `mZip.readEntry` rejects a missing entry with `entry not found` and a folder entry with `entry is directory`; both are fixed strings that no longer end with the given name. What to do: compare the whole string, and take the name from your own argument.
 - A relative source path is resolved when the function is called. Previously a `process.chdir` right after the call could make some functions read another file or reject the target. What to do: when your code changed the working directory on purpose after the call, change it before the call.
+
+The following apply to versions after 1.0.125:
+
+- `m7z.zipFile`, `m7z.zipFolder` and `m7z.unzip` reject a password that contains a NUL character with `invalid opt.pw: must not contain a NUL character`, before anything is created. Such a password was never usable with 7-Zip; previously the message only gave the position of an argument (`invalid args[6]: ...`). `mZip` accepts such a password as before. What to do: nothing, unless your code compares the old message.
+- On Linux and macOS, when the current working directory no longer exists, `zipFile`, `zipFolder` and `unzip` of both libraries work with absolute paths (previously they were rejected with the underlying `ENOENT` error of `process.cwd`). A relative `fpTar` cannot be resolved in that state and is rejected with `invalid fpTar`. What to do: nothing.
+- On Linux and macOS, a source written as a link followed by `..` (e.g. `link/../data`) is the item that the operating system opens, in every function. Previously the existence check used that item, but the path was then shortened as text: `mZip.zipFolder` was rejected with `can not read the state of fpSrc` or named the archive root folder after another folder, and `m7z.zipFile` and `m7z.zipFolder` passed another path to 7-Zip. Because the source is now known by its real path, a target inside such a source folder is accepted, as for any other source folder. Windows shortens `..` as text itself, so nothing changes there. What to do: nothing; recreate archives that were made with `m7z` from such a source.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-zip/mZip.html).

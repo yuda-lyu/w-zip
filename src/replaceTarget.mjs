@@ -322,31 +322,65 @@ function isSameOrInsideById(p, fd) {
 }
 
 
+//getCwd, 目前之工作目錄; 取不到者(posix之工作目錄可於使用中被刪除)回傳空字串, 此時沒有工作目錄可保護, 相對路徑亦無從解析
+function getCwd() {
+    try {
+        return process.cwd()
+    }
+    catch (err) {
+        return ''
+    }
+}
+
+
+//isUnsafePlace, 目標t為根目錄, 或為工作目錄c、來源s之同一位置或上層者為true; 三者皆為絕對路徑, 只比對字面, s、c為空字串時不比對該項
+function isUnsafePlace(t, s, c) {
+    return isRoot(t) || [c, s].some((p) => p !== '' && isSameOrInside(p, t))
+}
+
+
+//isBadName, 落點之任一段是否為Windows其他程式開不了之名稱(尾端為點或空白、無副檔名之保留裝置名); isDeviceForm之目標wsemi之函數不收而以原生函數處理, 不套用
+function isBadName(p) {
+    return !isDeviceForm(p) && chkPath(p, 'fpTar', { winName: true }) !== ''
+}
+
+
+//getTargetFormError, 只看寫法即知replaceTarget必拒絕之目標, 回傳與其相同之訊息, 查不出者回傳空字串; 全程不觸及檔案系統, 供使用端於執行一批步驟之前先擋下
+//fpSrc為null時不比對來源(例如來源為連結, 其實際位置於執行時才知); getLanding同replaceTarget, 落點亦須通過
+//回傳空字串不代表執行時必過: 既有項目之種類、經連結等別名才成立之位置, 與裝置命名空間寫法換算為磁碟機形式後之名稱, 皆於執行時判定
+function getTargetFormError(fpTar, fpSrc, getLanding = (p) => p) {
+    let cwd = getCwd()
+    let canAbs = (p) => cwd !== '' || path.isAbsolute(p)
+    if (chkPath(fpTar, 'fpTar') !== '' || !canAbs(fpTar)) {
+        return 'invalid fpTar'
+    }
+    let fpTarAbs = path.resolve(fpTar)
+    let fpLand = getLanding(fpTarAbs)
+    let s = fpSrc !== null && canAbs(fpSrc) ? path.resolve(fpSrc) : ''
+    if ([fpTarAbs, fpLand].some((t) => isUnsafePlace(t, s, cwd))) {
+        return 'unsafe fpTar'
+    }
+    return isBadName(fpLand) ? MSG_REPLACE : ''
+}
+
+
 //getTargetError, 檢查目標, 有誤回傳錯誤訊息字串, 無誤回傳空字串; 目標、來源或工作目錄之實體路徑讀不到者拋MSG_STATE之Error(見realPathOf)
-//取代目標時會移除其原有內容, 故目標須為非空字串且不含NUL字元(chkPath), 不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則來源會隨之被移除); 位置判定於字面路徑與實體路徑(realPathOf)各做一次, 任一成立即為unsafe(別名不得繞過)
+//取代目標時會移除其原有內容, 故目標須為非空字串且不含NUL字元(chkPath), 工作目錄取不到時(見getCwd)不得為相對路徑, 不得為根目錄、目前工作目錄或其上層、來源本身或來源之上層(否則來源會隨之被移除); 位置判定於字面路徑與實體路徑(realPathOf)各做一次, 任一成立即為unsafe(別名不得繞過)
 //路徑比對認不出之別名(實體路徑換算不出者, posix來源之'連結/..'等)另以檔案識別判定(isSameOrInsideById); 目標尚不存在者沒有識別, 仍靠路徑比對
 //目標位於來源資料夾內為合法用法, 惟排除目標與暫存以路徑比對為之(inFrame), 識別認得出而路徑比對認不出者排除不了, 亦為unsafe
 //來源與目標為同一檔之兩個硬連結者識別相同, 視為來源本身
 function getTargetError(fpTar, fpSrc) {
-    if (chkPath(fpTar, 'fpTar') !== '') {
+    let cwd = getCwd()
+    if (chkPath(fpTar, 'fpTar') !== '' || (cwd === '' && !path.isAbsolute(fpTar))) {
         return 'invalid fpTar'
     }
     let fpTarAbs = path.resolve(fpTar)
     let fpSrcAbs = path.resolve(fpSrc)
-    let cwd = process.cwd()
-    let frames = [[fpTarAbs, fpSrcAbs, cwd], [realPathOf(fpTarAbs), realPathOf(fpSrcAbs), realPathOf(cwd)]]
-    for (let [t, s, c] of frames) {
-        if (isRoot(t)) {
-            return 'unsafe fpTar'
-        }
-        if (isSameOrInside(c, t)) {
-            return 'unsafe fpTar'
-        }
-        if (isSameOrInside(s, t)) {
-            return 'unsafe fpTar'
-        }
+    let frames = [[fpTarAbs, fpSrcAbs, cwd], [realPathOf(fpTarAbs), realPathOf(fpSrcAbs), cwd === '' ? '' : realPathOf(cwd)]]
+    if (frames.some(([t, s, c]) => isUnsafePlace(t, s, c))) {
+        return 'unsafe fpTar'
     }
-    if ([cwd, fpSrc].some((p) => isSameOrInsideById(p, fpTarAbs))) {
+    if ([cwd, fpSrc].some((p) => p !== '' && isSameOrInsideById(p, fpTarAbs))) {
         return 'unsafe fpTar'
     }
     if (isSameOrInsideById(fpTarAbs, fpSrc) && !isSameOrInside(inFrame(fpTarAbs, fpSrcAbs), fpSrcAbs)) {
@@ -445,8 +479,8 @@ async function replaceTarget(fpTar, fpSrc, fun, kind, { chkSrc, getLanding } = {
         }
     }
 
-    //check, 落點之名稱: Windows其他程式開不了之名稱(尾端為點或空白、無副檔名之保留裝置名)於產出前即拒收; isDeviceForm之目標wsemi之函數不收而以原生函數處理, 不套用
-    if (!isDeviceForm(fpTar) && chkPath(fpTar, 'fpTar', { winName: true }) !== '') {
+    //check, 落點之名稱: Windows其他程式開不了之名稱於產出前即拒收
+    if (isBadName(fpTar)) {
         throw new Error(MSG_REPLACE)
     }
 
@@ -516,5 +550,5 @@ async function replaceTarget(fpTar, fpSrc, fun, kind, { chkSrc, getLanding } = {
 }
 
 
-export { getTargetError, isRoot, isSameOrInside, inFrame, realPathOf, uncLocalToDrive, isActiveTemp }
+export { getTargetError, getTargetFormError, isRoot, isSameOrInside, inFrame, realPathOf, uncLocalToDrive, isActiveTemp }
 export default replaceTarget

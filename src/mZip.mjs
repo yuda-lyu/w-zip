@@ -11,6 +11,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isu8arr from 'wsemi/src/isu8arr.mjs'
 import readOpt from './readOpt.mjs'
 import replaceTarget, { inFrame } from './replaceTarget.mjs'
+import checkTargetForm from './checkTargetForm.mjs'
 import readSrc, { MSG_SRC_STATE } from './chkSrcLinks.mjs'
 import getNameError, { normalizeFilename, getEntryNameError } from './chkNames.mjs'
 import getAbsSrc from './getAbsSrc.mjs'
@@ -40,7 +41,7 @@ function readSrcFile(fp) {
  * Zip處理
  *
  * @class
- * @returns {Object} 回傳壓縮物件，可使用函數zipFile、zipFolder、unzip、listEntries、readEntry
+ * @returns {Object} 回傳壓縮物件，可使用函數zipFile、zipFolder、unzip、listEntries、readEntry、checkTarget
  * @example
  * import wz from 'w-zip'
  *
@@ -695,12 +696,29 @@ function mZip() {
     }
 
 
+    /**
+     * 只看寫法檢查目標，不讀寫檔案系統
+     *
+     * 供執行一批步驟之前先擋下必定失敗之目標。有誤時回傳之訊息與zipFile、zipFolder、unzip對同一目標reject之訊息相同(後者以Error給出者，為其message)。回傳空字串只代表寫法上查不出錯誤，既有項目之種類、經連結等別名才成立之位置，仍於執行時判定。
+     *
+     * @memberof mZip
+     * @param {String} func 輸入將執行之函數名稱字串，可選'zipFile'、'zipFolder'、'unzip'
+     * @param {String|null} fpSrc 輸入來源檔案或資料夾位置字串，不須已存在，給null時不檢查目標是否為來源本身或其上層
+     * @param {String} fpTar 輸入目標位置字串
+     * @returns {String} 回傳錯誤訊息字串，查不出錯誤時回傳空字串。func無效者為'invalid func: must be \'zipFile\', \'zipFolder\' or \'unzip\''，fpSrc無效者為'invalid fpSrc: must be a non-empty string or null'，fpTar非有效路徑字串者為'invalid fpTar'，目標為根目錄、目前工作目錄或其上層、來源本身或來源之上層者為'unsafe fpTar'，目標含Windows其他程式開不了之名稱者為'failed to replace fpTar'
+     */
+    function checkTarget(func, fpSrc, fpTar) {
+        return checkTargetForm(func, fpSrc, fpTar)
+    }
+
+
     return {
         zipFile,
         zipFolder,
         unzip,
         listEntries,
         readEntry,
+        checkTarget,
     }
 }
 
