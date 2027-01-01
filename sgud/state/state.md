@@ -1,8 +1,8 @@
 # 狀態(現況)
 
-本檔記當前已開發功能之最新狀態:各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況,不寫過程(過程見經驗檔).更新:2026-12-31.
+本檔記當前已開發功能之最新狀態:各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況,不寫過程(過程見經驗檔).更新:2027-01-01.
 
-- 套件:`w-zip`(zip 與 7z 之壓縮與解壓縮);`package.json` 版本 1.0.125;依賴 wsemi `^1.9.132`、`@zip.js/zip.js` `^2.27.0`,開發依賴 w-package-tools `^1.1.49`.晚於 1.0.125 之改動見〈測試〉第一段與 README〈Breaking changes〉末段.
+- 套件:`w-zip`(zip 與 7z 之壓縮與解壓縮);`package.json` 版本 1.0.126;依賴 wsemi `^1.9.137`、`@zip.js/zip.js` `^2.27.0`,開發依賴 w-package-tools `^1.1.51`.晚於 1.0.125 之行為改動見 README〈Breaking changes〉末段;晚於 1.0.126 者只有註解與測試(〈測試〉第一段),行為不變.
 - 指引文件:`sgud/rule/rulebook.md`(規則帳本)、`sgud/exp/experience.md`(經驗)、本檔、`sgud/feedback/feedback.md`.
 
 ## 功能與規則對照
@@ -10,9 +10,9 @@
 | 功能 | 規則帳本 | 測試檔 | 狀態 |
 |---|---|---|---|
 | 路徑「位於其內」之判定(目標安全檢查、暫存與既有目標之排除)一律經 wsemi `isPathInside`(基準夾本身亦為內者用 `opt.includeSelf`);解壓與讀取之項目名逃逸檢查由 zip.js | R10 | `test/unit-replaceTarget.test.mjs` RT01–RT22、`test/unit-mZip.test.mjs` UZ06、UZ10、`test/unit-zipRead.test.mjs` P04f;變異 `test/tools/mutateReplaceTarget.mjs` M1–M23 | 已套:`src/replaceTarget.mjs` `isSameOrInside` |
-| 目標為磁碟或分享之根者 reject,含 `\\?\C:\`、`\\.\`、`\\?\UNC\伺服器\分享` 之寫法與經連結指到者(README〈Breaking changes〉) | R10 | `test/unit-landing.test.mjs` LD08、LD09;變異 M164 | 已套:`src/replaceTarget.mjs` `isRoot` |
+| 目標為磁碟或分享之根者 reject,含 `\\?\C:\`、`\\.\`、`\\?\UNC\伺服器\分享` 之寫法與經連結指到者(README〈Breaking changes〉) | R10 | `test/unit-landing.test.mjs` LD08、LD09;變異 M164 | 已套:`src/replaceTarget.mjs` `isRoot`(刻意不改用 wsemi `fsIsRoot`,理由見 R10 該列;故掛載於資料夾之磁碟區與 `\\?\GLOBALROOT\…` 之磁碟區根不在拒收之列) |
 | 目標與來源、工作目錄之位置判定於字面路徑與實體路徑(`realPathOf`:連結、8.3 短名、subst 磁碟與 Windows 本機管理共用〔`\\localhost\C$` 等〕換算;不存在之尾段接回最近之既存上層;換算不出之層以上不論何種錯誤碼皆照舊往上層找至換算得出者;自訂共用名、遠端網路磁碟與無磁碟機代號之磁碟區內之項目換算不出)各判一次,並另以檔案識別(wsemi `fsIsSameFile`:`dev` 與 `ino`)比對路徑比對認不出者(來源以原字串取;硬連結亦視為同一檔),祖先為連結之別名不得繞過;`mZip.zipFolder`、`m7z.zipFolder` 排除位於來源內之既有目標與暫存時,目標與暫存先換算為來源之字面寫法(`inFrame`)(README〈Breaking changes〉) | R10 | `test/unit-pathAlias.test.mjs` PA01–PA11、PA16、PA18、PA20–PA30;變異 M44–M49、M58–M61、M72、M75、M87–M90、M96、M98–M105 | 已套:`src/replaceTarget.mjs`、`src/mZip.mjs`、`src/m7z.mjs` |
-| `m7z` 壓縮之實際落點(`getLanding`:不含 `.` 者補 `.7z`,Windows 去除尾端之點與空白)於產出前決定並檢查;`zipFolder` 排除該處之既有目標;結果以 `fpTar` 給出實際產出之絕對路徑(README〈用法〉、〈Breaking changes〉) | R10、R12 | `test/unit-landing.test.mjs` LD01–LD03、LD10、LD11、`test/unit-m7z.test.mjs` MZ21、`test/unit-pathAlias.test.mjs` PA09;變異 M50–M53、M156–M158 | 已套:`src/m7z.mjs`、`src/replaceTarget.mjs` |
+| `m7z` 壓縮之實際落點(`getLanding`:不含 `.` 者補 `.7z`,Windows 去除尾端之點與空白)於產出前決定並檢查;`zipFolder` 排除該處之既有目標;結果以 `fpTar` 給出實際產出之絕對路徑(README〈用法〉、〈Breaking changes〉) | R10、R12 | `test/unit-landing.test.mjs` LD01–LD03、LD10、LD11、LD13(六個對外函數之目標末段為 Windows 不保留之名稱者)、`test/unit-m7z.test.mjs` MZ21、`test/unit-pathAlias.test.mjs` PA09;變異 M50–M53、M156–M158 | 已套:`src/m7z.mjs`、`src/replaceTarget.mjs` |
 | 交給 7z 之參數:路徑含 `*`、`?` 者照字面處理;執行檔存設定當下之絕對路徑;7z 之失敗不以錯誤值之真假判定(README〈Breaking changes〉) | R17 | `test/unit-m7zArgs.test.mjs` MA01–MA09;變異 M139、M171–M176 | 已套:`src/get7zArgs.mjs`、`src/m7z.mjs` |
 | 不改 zip.js 之全域設定,逐次關閉 web worker(README〈Breaking changes〉) | R1 | `test/unit-m7zArgs.test.mjs` MA10;變異 M177 | 已套:`src/mZip.mjs` |
 | 目標之上層資料夾由本次建立者不收入壓縮檔,失敗時移除其中仍為空者(README〈Breaking changes〉) | R5 | `test/unit-srcScope.test.mjs` SV01、`test/unit-landing.test.mjs` LD04、LD05、`test/unit-m7zArgs.test.mjs` MA06;變異 M159–M161 | 已套:`src/replaceTarget.mjs`、`src/m7z.mjs` |
@@ -41,6 +41,7 @@
 
 - 指令:`npm test`(`mocha --parallel "test/*.test.mjs" --timeout 180000`)、`npx eslint --ext .mjs src test`、`node test/tools/mutateReplaceTarget.mjs`、`node test/tools/mutateZip.mjs`.略過之案:SP06、S08 需建立檔案符號連結之權限;ED04、ED07 需 `WZIP_TEST_BIG=1`;PA23、S19、E09、CW05 只在 posix 成立.
 
+- **kp2068(2027-01-01,wsemi 1.9.136〔2027-01-02 以 1.9.137 重跑同此數〕,zip.js 2.27.0,7-Zip 26.01)**:查證 `isRoot` 不改用 wsemi `fsIsRoot`、`getAbsSrc` 不改用 `fsGetAbsPath`(R10),補目標末段為 Windows 不保留之名稱之案(R12,LD13);`src/` 只改註解.`npm test` 全套 429 passing、0 failing、9 pending(SP06、S08 兩案、ED04、ED07、PA23、S19、E09、CW05).
 - **目標檢查獨立成函數(2026-12-31,wsemi 1.9.132,zip.js 2.27.0,7-Zip 26.01)**:`checkTarget`(R18)、`opt.pw` 含 NUL 之訊息(R11)、工作目錄已不存在時之處置與非 Windows 上來源含 `..` 者取作業系統所指之處(R10).`npm test` 全套 428 passing、0 failing、9 pending(SP06、S08 兩案、ED04、ED07、PA23、S19、E09、CW05).逐項改回:受影響之 M6–M9、M24–M26、M40、M44、M47–M49、M56、M99、M100、M157、M188、M191、M194、M195、M200–M206 皆轉紅.Linux 容器(無 7z)另跑受影響之 9 個測試檔,皆無失敗.
 - **zp1892 第二輪(2026-12-30,wsemi 1.9.131,zip.js 2.27.0,7-Zip 26.01)**:名稱不可用之項目、相對路徑之解析時點、寫出途中之系統錯誤、固定字串(R5、R10、R11、R16).`npm test` 全套 420 passing、0 failing、8 pending(SP06、S08 兩案、ED04、ED07、PA23、S19、E09).逐項改回:受影響與新增之 M20、M26、M27、M30、M55–M57、M162、M163、M180–M199 與 `mutateZip` 全表皆轉紅;其餘 M 項為第一輪之結果.機械變異 56 項,55 項轉紅,1 項等價.離線 Linux 容器(Node 24):`unit-entryName`、`unit-srcCwd`、`unit-landing`、`unit-zipRead` 0 failing,修前原始碼 16 failing;其餘 13 個測試檔除〈已知缺口與待辦〉所列 6 案外 0 failing(需 7-Zip 之案略過).
 - **zp1892 第一輪(2026-12-30,wsemi 1.9.130,zip.js 2.27.0,7-Zip 26.01)**:外審兩件之修正(R1、R4b、R5、R10、R12–R17).`npm test` 全套 399 passing、0 failing、7 pending(SP06、S08 兩案、ED04、ED07、PA23、S19).逐項改回 M1–M179(M86 除外)與 `mutateZip` 全表皆轉紅;機械變異抽樣 200 項,188 項轉紅,其餘 12 項補案或由未選之既有案轉紅 9、等價 3. 新增之案對修前原始碼皆轉紅(只驗新函數之 SV05、MA01–MA04 除外,修前沒有該函數).posix 之檔名(反斜線、非 UTF-8、`*`、`?`)另於離線 Linux 容器(Node 24)以真檔案系統實測新舊兩版.Linux 版 7-Zip 未實測.

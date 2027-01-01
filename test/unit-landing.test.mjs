@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import cp from 'child_process'
 import assert from 'assert/strict'
 import wz from '../src/WZip.mjs'
 import replaceTarget, { getTargetError, isRoot } from '../src/replaceTarget.mjs'
@@ -127,6 +128,69 @@ describe('landing', function() {
             let err = await getRejection(wz.m7z.zipFile(fpSrc, `${fd}/${n}`))
             assert.deepEqual([errMsg(err), fs.readdirSync(`\\\\?\\${fd}`)], [MSG_REPLACE, []], n)
         }
+    })
+
+    //規格: 同LD03, 由六個對外函數驗: 目標末段為Windows不保留之名稱(結尾為點或空白、保留裝置名)者於產出任何檔案之前拒收, 不啟動7z、不建立資料夾、不寫檔; m7z之壓縮以補名後之實際落點判定
+    it('LD13 目標末段為Windows不保留之名稱時, 六個函數皆於產出任何檔案之前reject固定訊息', async function() {
+        if (!isWin) {
+            this.skip()
+        }
+        this.timeout(60000)
+        let fd = path.join(fdTmp, 'ld13')
+        let fpZip = path.join(fdTmp, 'ld13-in.zip')
+        fs.mkdirSync(fd)
+        await wz.mZip.zipFile(fpSrc, fpZip)
+        let all = ['o.', 'o ', 'o.zip.', 'o.zip ', 'nul', 'CON', 'com1', 'LPT9 ', 'aux.', '...']
+        let by7z = ['nul.', 'CON. ', 'com1.', '...'] //去除尾端之點與空白後仍為保留裝置名, 或無名稱可用
+        let rows = [
+            ['mZip.zipFile', (t) => wz.mZip.zipFile(fpSrc, t), all],
+            ['mZip.zipFolder', (t) => wz.mZip.zipFolder(fdSrc, t), all],
+            ['mZip.unzip', (t) => wz.mZip.unzip(fpZip, t), all],
+            ['m7z.zipFile', (t) => wz.m7z.zipFile(fpSrc, t), by7z],
+            ['m7z.zipFolder', (t) => wz.m7z.zipFolder(fdSrc, t), by7z],
+            ['m7z.unzip', (t) => wz.m7z.unzip(fpZip, t), all],
+        ]
+        let hits = []
+        let bak = { spawn: cp.spawn }
+        let keys = ['mkdirSync', 'mkdtempSync', 'writeFileSync', 'openSync', 'createWriteStream', 'renameSync', 'copyFileSync']
+        let bakFs = Object.fromEntries(keys.map((k) => [k, fs[k]]))
+        let isRead = (k, a) => k === 'openSync' && (a[1] === undefined || a[1] === 'r')
+        for (let k of keys) {
+            fs[k] = (...a) => {
+                if (!isRead(k, a)) {
+                    hits.push(k)
+                }
+                return bakFs[k].apply(fs, a)
+            }
+        }
+        cp.spawn = (...a) => {
+            hits.push('spawn')
+            return bak.spawn.apply(cp, a)
+        }
+        let got = []
+        try {
+            for (let [name, fun, ns] of rows) {
+                for (let n of ns) {
+                    for (let t of [`${fd}/${n}`, `${fd}/new/${n}`]) {
+                        let err = await getRejection(fun(t))
+                        got.push([name, t, errMsg(err), hits.splice(0)])
+                    }
+                }
+            }
+
+            //對照: 同一組替身下, 可用之名稱確有寫出
+            await wz.mZip.zipFile(fpSrc, `${fd}/ok/o.zip`)
+            assert.ok(hits.length > 0)
+        }
+        finally {
+            Object.assign(fs, bakFs)
+            cp.spawn = bak.spawn
+        }
+        for (let [name, t, msg, hs] of got) {
+            assert.deepEqual([msg, hs], [MSG_REPLACE, []], `${name} ${t}`)
+        }
+        assert.equal(got.length, 96)
+        assert.deepEqual(treeOf(fd), ['ok/', 'ok/o.zip'])
     })
 
     //規格: 帳本R15「單段過長者於入口即拒」; m7z以補名後之實際落點判定

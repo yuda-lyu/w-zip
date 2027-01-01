@@ -121,13 +121,13 @@
   | `replaceTarget.mjs` `getTargetError`:工作目錄位於目標內 | `isSameOrInside(c, t)`,字面與實體(`realPathOf`)各一組 | 已套(經 `isSameOrInside`;別名 PA06) |
   | `replaceTarget.mjs` `getTargetError`:來源位於目標內 | `isSameOrInside(s, t)`,同上 | 已套(別名 PA01–PA05) |
   | `replaceTarget.mjs` `getTargetError`:檔案識別 | `isSameOrInsideById`(工作目錄、來源對目標;目標對來源資料夾) | 已套(PA23–PA29) |
-  | `replaceTarget.mjs` `getTargetError`:目標為根目錄 | `isRoot(t)`:`path.parse(t).root === t`,或 `\\?\UNC\伺服器\分享`、`\\.\UNC\伺服器\分享`(`path.parse` 只取到 `UNC\` 而認不出),字面與實體各一組(經連結指到者由實體路徑認出) | 已套(LD08、LD09;變異 M164) |
+  | `replaceTarget.mjs` `getTargetError`:目標為根目錄 | `isRoot(t)`:`path.parse(t).root === t`,或 `\\?\UNC\伺服器\分享`、`\\.\UNC\伺服器\分享`(`path.parse` 只取到 `UNC\` 而認不出),字面與實體各一組(經連結指到者由實體路徑認出).**刻意不改用 wsemi `fsIsRoot`**(2026-12-30 之候選,2027-01-01 查證 wsemi 1.9.136):①執行前檢查 `getTargetFormError` 須全程不觸及檔案系統(R18),`fsIsRoot` 對寫法不是根者會查;②`\\?\BootPartition\`、`\\.\HarddiskVolume1\`、`\\.\pipe\`、`\\.\PhysicalDrive0`、`\\.\NUL` 與讀不到之分享根於 `fsIsRoot` 為否,換用即由拒收改為放行.`fsIsRoot` 多認得之 `\\?\GLOBALROOT\…` 磁碟區根與掛載於資料夾之磁碟區,本套件未列為根(改前即如此) | 已套(LD08、LD09;變異 M164) |
   | `replaceTarget.mjs` `replaceTarget`:7z 補名後之實際落點 | 產出後對落點再跑 `getTargetError` 與種類檢查(R12) | 已套 |
   | `chkSrcLinks.mjs` `readSrc`:列舉項目位於使用中之暫存資料夾內 | `isSameOrInside(v.path, fd)`,`fd` 為同一次列舉中 `isActiveTemp` 成立者(R4b) | 已套(SV02–SV04、RT26) |
   | `m7z.mjs` `getExcludes`:目標(落點)、本次建立之上層與使用中之暫存位於來源內 | 各路徑經 `inFrame(p, fdSrc)` 後逐一 `isSameOrInside(p, fdSrc)` | 已套(別名 PA09、補名 MZ21、他呼叫 RT26、上層 MA06、SV01) |
   | `mZip.mjs` `zipFolder`:排除既有目標 | `path.relative(fpTarFrame, p) !== ''`,`fpTarFrame = inFrame(fpTar, fdSrc)` | 已套(同一路徑;別名 PA08) |
   | `m7z.mjs` `zip()`:交給 7z 之壓縮來源(`zipFile`、`zipFolder`) | `path.resolve(fpSrc)` | 已套 |
-  | `mZip.mjs`、`m7z.mjs` 六個寫出入口之來源 | `fpSrc = getAbsSrc(fpSrc)`,於第一次等待之前 | 已套(CW01、CW03;變異 M188–M193) |
+  | `mZip.mjs`、`m7z.mjs` 六個寫出入口之來源 | `fpSrc = getAbsSrc(fpSrc)`,於第一次等待之前.刻意不改用 wsemi `fsGetAbsPath`(2027-01-01,wsemi 1.9.136,72 種輸入有 29 種不同):其對已是絕對路徑者原樣交回,不統一分隔字元、不消去 `..` 與尾端之分隔字元 | 已套(CW01、CW03;變異 M188–M193) |
   | `mZip.mjs` `readZip`:`listEntries`、`readEntry` 之來源 | `createFileReader(getAbsSrc(src))`,同步執行至開檔 | 已套(CW01、CW04;變異 M194) |
   | `m7z.mjs` `setProg`:7z 執行檔 | `path.resolve(path7zexe)`,於設定當下解析 | 已套(MA05;變異 M171) |
   | `m7z.mjs` `unzip`:交給 7z 之壓縮檔與輸出路徑 | `path.resolve(fpSrc)`、`-o<fdOut>` | 已套(`fdOut` 由 `replaceTarget` 給出時已為絕對路徑) |

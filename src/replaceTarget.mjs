@@ -290,7 +290,8 @@ function isActiveTemp(fd) {
 }
 
 
-//isRoot, 絕對路徑p是否為磁碟或分享之根: '\\?\UNC\伺服器\分享'與'\\.\UNC\伺服器\分享'之根於path.parse只取到'UNC\'而認不出, 另行判定
+//isRoot, 絕對路徑p之寫法是否為磁碟或分享之根: '\\?\UNC\伺服器\分享'與'\\.\UNC\伺服器\分享'之根於path.parse只取到'UNC\'而認不出, 另行判定
+//不改用wsemi之fsIsRoot: 其對寫法不是根者會查檔案系統(getTargetFormError須全程不觸及), 且'\\?\BootPartition\'、'\\.\HarddiskVolume1\'、'\\.\PhysicalDrive0'等裝置寫法於其為否, 改用即放行(R12)
 function isRoot(p) {
     return path.parse(p).root === p || /^\\\\[?.]\\UNC\\[^\\]+\\[^\\]+$/i.test(p)
 }
